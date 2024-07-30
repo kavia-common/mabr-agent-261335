@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,7 +20,8 @@
 #pragma once
 
 #include "Types.h"
-#include "ipp2/api/McastTypes.h"
+#include "ipp2/Logger.h"
+#include "ipp2/api/mcast/Types.h"
 #include "ipp2/clients/CurlHelper.h"
 #include <list>
 
@@ -48,7 +49,7 @@ class FileWrapper final
     static unsigned int const invalid = -1;
 
   public:
-    FileWrapper(unsigned int fId, McastGroupId const& group, TrackId const& track, std::string const& fBaseUrl);
+    FileWrapper(ipp::logger::DebugCtx const& _dbgCtx, unsigned int fId, McastGroupId const& group, TrackId const& track, std::string const& fBaseUrl);
 
     void init(unsigned int fId, std::string const& fPath, unsigned int fSize, unsigned int fNoOfChunks, FileType fType, std::uint32_t fVersion);
     void append(char const* buffer, std::size_t bufferSize, unsigned int offset);
@@ -73,6 +74,8 @@ class FileWrapper final
     bool removeMissingChunk(unsigned int offset, std::size_t size);
 
   private:
+    ipp::logger::DebugCtx dbgCtx;
+
     McastGroupId groupId;   // id of multicast group the file was received from
     TrackId trackId;        // id of track the file is related to
 

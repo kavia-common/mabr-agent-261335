@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -41,8 +41,7 @@ constexpr size_t fileInfoRedundancyPacketFrequency{200};
 
 constexpr size_t reorderRange{5};
 
-constexpr std::chrono::milliseconds emptyPacketsDuration{500};
-constexpr std::chrono::milliseconds emptyPacketDelay{10};
+constexpr auto emptyPacketsFrequency = std::chrono::milliseconds{10};
 
 constexpr char const* audioMimeType{"audio/mp4"};
 constexpr char const* videoMimeType{"video/mp4"};
@@ -53,6 +52,9 @@ std::string const cfgFileName = "streamer.cfg";
 
 // config file keys
 namespace key {
+    std::string const msyncVersion = "MSYNC_VERSION";
+    std::string const sendManifest = "SEND_MANIFEST";
+    std::string const sendInitSegment = "SEND_INIT_SEGMENT";
     std::string const manUrl = "MAN_URL";
     std::string const videoIpBase = "VIDEO_IP_BASE";
     std::string const audioIpBase = "AUDIO_IP_BASE";
@@ -62,11 +64,13 @@ namespace key {
     std::string const audioMaxStreams = "AUDIO_MAX_STREAMS";
     std::string const selVideoLayers = "SELECTED_VIDEO_LAYERS";
     std::string const selAudioLayers = "SELECTED_AUDIO_LAYERS";
+    std::string const segmentSendTimeMs = "SEGMENT_SEND_TIME_MS";
     std::string const ctrlChannelIp = "CTRL_CHANNEL_IP";
     std::string const ctrlChannelPort = "CTRL_CHANNEL_PORT";
-    std::string const ctrlChannelConfig = "CTRL_CHANNEL_CONFIG";
-    std::string const ctrlChannelConfigVersion = "CTRL_CHANNEL_CONFIG_VERSION";
-    std::string const ctrlChannelIntervalMs = "CTRL_CHANNEL_INTERVAL_MS";
+    std::string const liveCatalogFile = "LIVE_CATALOG_FILE";
+    std::string const liveCatalogVersion = "LIVE_CATALOG_VERSION";
+    std::string const liveCatalogSendTimeMs = "LIVE_CATALOG_SEND_TIME_MS";
+    std::string const liveCatalogSendIntervalMs = "LIVE_CATALOG_SEND_INTERVAL_MS";
 } // namespace key
 
 } // namespace config

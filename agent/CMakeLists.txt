@@ -2,7 +2,7 @@
 # If not stated otherwise in this file or this component's LICENSE file the
 # following copyright and licenses apply:
 #
-# Copyright 2018 Liberty Global B.V.
+# Copyright 2023 Liberty Global Service B.V.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -21,12 +21,6 @@ cmake_minimum_required(VERSION 3.4)
 
 project(mabr-agent)
 
-option(BUILD_PC "Option to build sources on a desktop machine" ON)
-
-if(BUILD_PC)
-  add_definitions("-DBUILD_PC=1")
-endif()
-
 #
 # Extra compiler / linker options
 #
@@ -41,17 +35,18 @@ set(CMAKE_CXX_STANDARD 14)
 SET(CMAKE_BUILD_TYPE DEBUG)
 set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH};${CMAKE_CURRENT_SOURCE_DIR}/../../websocket-ipplayer2-utils/cmake/modules" )
 
+if(BUILD_RDK_REFERENCE)
+    add_definitions("-DBUILD_RDK_REFERENCE=1")
+endif()
+
 #
 # Packages to use
 #
 find_package(PkgConfig REQUIRED)
-find_package(MabrApi REQUIRED CONFIG)
-find_package(Ipp2Api REQUIRED CONFIG)
-find_package(Ipp2Utils REQUIRED CONFIG)
 
 if(NOT BUILD_PC)
-    find_package(RdkLogger REQUIRED)
-    set (AGENT_LINK_LIBRARIES ${LIBRDKLOGGER_LIBRARIES})
+    find_package(Ipp2Api REQUIRED CONFIG)
+    find_package(Ipp2Utils REQUIRED CONFIG)
 endif(NOT BUILD_PC)
 
 set(AGENT_SOURCES
@@ -81,11 +76,8 @@ add_executable(${PROJECT_NAME} main.cpp)
 set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD 14)
 
 set(AGENT_LINK_LIBRARIES
-    ${AGENT_LINK_LIBRARIES}
-    MabrApi::mabrapi
     Ipp2Api::ipp2api
     Ipp2Utils::ipp2utils
-    ${LIBRDKLOGGER_LIBRARIES}
 )
 
 if(ENABLE_TESTS)

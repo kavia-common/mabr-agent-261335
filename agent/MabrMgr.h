@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,7 +25,6 @@
 #include "PlaybackSession.h"
 #include "ipp2/Properties.h"
 #include "ipp2/TaskProcessor.h"
-#include "ipp2/clients/PowerMgrHelpers.h"
 #include "ipp2/clients/WsClient.h"
 #include <memory>
 
@@ -53,14 +52,13 @@ class MabrMgr final : public ipp2::WsClientListener, public PlaybackSessionListe
     void doStart();
     void doStop();
     void doSetupMcastSession();
-    void doOnConfigUpdate(bool ctrlChannelsUpdated, bool preferredIpFamilyUpdated);
+    void doOnConfigUpdate();
     void updateCfg(ipp2::Properties::Map const& newCfg = {});
 
   private:
     ipp2::TaskProcessor tp;
 
     ipp2::Properties cfg;
-    ipp2::PowerStateHelper::PowerState currPwrState{ipp2::PowerStateHelper::PowerState::unknown};
 
     bool mcastEnabled{false};
     bool floodingRiskDetected{false};

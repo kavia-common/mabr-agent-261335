@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -25,7 +25,7 @@ namespace mcast {
 
 namespace {
 
-auto const static mcastStates = ipp2::EnumSerializer<McastState>({
+auto const mcastStates = ipp2::EnumSerializer<McastState>({
     {"pending", McastState::pending},
     {"joining", McastState::joining},
     {"active", McastState::active},
@@ -44,7 +44,7 @@ auto const mcastLeaveReasons = ipp2::EnumSerializer<McastLeaveReason>({
     {"mcastDisabled", McastLeaveReason::mcastDisabled},
     {"packetLoss", McastLeaveReason::packetLoss},
     {"flooding", McastLeaveReason::flooding},
-    {"invalidMcastMapping", McastLeaveReason::invalidMcastMapping},
+    {"invalidMcastData", McastLeaveReason::invalidMcastData},
     {"unknown", McastLeaveReason::unknown},
 });
 

@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -142,7 +142,10 @@ ParseResult MsyncParser::parse(char const* data, std::size_t dataSize, FileWrapp
 
     auto const version = ipp2::readBytes<std::uint8_t>(data + offset);
     offset += msync::versionSize;
-    assert(version == msync::supportedVersion);
+
+    if (version != msync::supportedVersion) {
+        throw std::runtime_error(ipp2::to_string("invalid msync version - ", (int)version));
+    }
 
     auto const type = msync::toDataType(ipp2::readBytes<std::uint8_t>(data + offset));
     offset += msync::typeSize;

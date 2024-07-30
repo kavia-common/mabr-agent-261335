@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,18 +18,16 @@
  */
 
 #include "SourcesMgr.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/Lock.h"
-#include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include <algorithm>
 #include <cassert>
 
 namespace mcast {
 
-SourcesMgr::SourcesMgr(ipp::logger::DebugCategory& cat, SourceStateListener& _srcStateLstnr, std::string const& ctx)
-    : dbgCat{cat}
+SourcesMgr::SourcesMgr(ipp::logger::DebugCtx const& _dbgCtx, SourceStateListener& _srcStateLstnr)
+    : dbgCtx{_dbgCtx}
     , srcStateLstnr{_srcStateLstnr}
-    , context{ctx}
 {
 }
 
@@ -44,7 +42,7 @@ void SourcesMgr::updateSources(ipp2::Properties const& cfg, ipp2::McastAddresses
     ipp2::LockGuard lock{sourcesMtx};
     assert(!sources.empty());
 
-    preferredIpFamily = cfg.get<ipp2::IpFamily>(MabrProperty::preferred_ip_family);
+    preferredIpFamily = cfg.get<ipp2::IpFamily>(ipp2::McastProperty::preferred_ip_family);
 
     // locate new primary source considering preferred IP mode (v6 or v4)
     //  (primary source is always the first source from input list matching preferred IP mode)
@@ -66,7 +64,7 @@ void SourcesMgr::updateSources(ipp2::Properties const& cfg, ipp2::McastAddresses
     //  if new primary source is inactive, new session will use one of secondary sources and primary source monitor will be started
     auto const primarySrcStatusIt = std::find_if(currSources.begin(), currSources.end(), [&newPrimarySrcIt](auto const& src){ return src.source.source == newPrimarySrcIt->source; });
     auto const primarySrcActive = (primarySrcStatusIt != currSources.end() ? primarySrcStatusIt->active : true);
-    log_cat_debug(dbgCat, "[" << context << "] primary source: " << newPrimarySrcIt->source << (primarySrcChanged ? " (changed)" : "") << ", active: " << primarySrcActive << ", preferred ip family: " << preferredIpFamily);
+    log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "primary source: " << newPrimarySrcIt->source << (primarySrcChanged ? " (changed)" : "") << ", active: " << primarySrcActive << ", preferred ip family: " << preferredIpFamily);
 
     // update sources
     currSources.clear();
@@ -82,7 +80,7 @@ void SourcesMgr::updateSources(ipp2::Properties const& cfg, ipp2::McastAddresses
     primarySrcIt->active = primarySrcActive;
     if (!primarySrcMonitor && !primarySrcActive) {
         // even if primary source has not been changed, restart source monitor with updated control group
-        primarySrcMonitor = std::make_unique<SourceMonitor>(dbgCat, cfg, primarySrcIt->source, *this, context);
+        primarySrcMonitor = std::make_unique<SourceMonitor>(dbgCtx, cfg, primarySrcIt->source, *this);
     }
 }
 
@@ -90,7 +88,7 @@ void SourcesMgr::clearSources()
 {
     ipp2::LockGuard lock{sourcesMtx};
 
-    log_cat_debug(dbgCat, "[" << context << "] cleaning sources");
+    log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "cleaning sources");
     primarySrcMonitor.reset();
     currSources.clear();
 }
@@ -125,7 +123,7 @@ void SourcesMgr::deactivateSource(ipp2::Properties const& cfg, ipp2::IpAddress c
     assert(srcIt != currSources.end());
 
     auto const isPrimarySrc = (srcIt == primarySrcIt);
-    log_cat_debug(dbgCat, "[" << context << "] deactivating " << (isPrimarySrc ? "primary" : "secondary") << " source " << srcIt->source.source);
+    log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "deactivating " << (isPrimarySrc ? "primary" : "secondary") << " source " << srcIt->source.source);
 
     assert(srcIt->active);
     srcIt->active = false;
@@ -133,26 +131,25 @@ void SourcesMgr::deactivateSource(ipp2::Properties const& cfg, ipp2::IpAddress c
     if (isPrimarySrc) {
         // detected primary source inactivity, start source monitor
         assert(!primarySrcMonitor);
-        primarySrcMonitor = std::make_unique<SourceMonitor>(dbgCat, cfg, primarySrcIt->source, *this, context);
+        primarySrcMonitor = std::make_unique<SourceMonitor>(dbgCtx, cfg, primarySrcIt->source, *this);
     }
 }
 
-void SourcesMgr::reactivateSource(ipp2::IpAddress const& src)
+void SourcesMgr::reactivateSources()
 {
     ipp2::LockGuard lock{sourcesMtx};
 
     primarySrcMonitor.reset();
 
-    auto srcIt = std::find_if(currSources.begin(), currSources.end(), [&src](auto const& s){ return s.source.source == src; });
-    assert(srcIt != currSources.end());
-
-    log_cat_debug(dbgCat, "[" << context << "] reactivating source " << srcIt->source.source << ", was active: " << srcIt->active);
-    srcIt->active = true;
+    for (auto& src : currSources) {
+        log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "reactivating source " << src.source.source << ", was active: " << src.active);
+        src.active = true;
+    }
 }
 
 void SourcesMgr::onSourceReactivated(ipp2::IpAddress const& src)
 {
-    log_cat_debug(dbgCat, "[" << context << "] detected activity of source " << src);
+    log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "detected activity of source " << src);
     srcStateLstnr.onSourceReactivated(src);
 }
 

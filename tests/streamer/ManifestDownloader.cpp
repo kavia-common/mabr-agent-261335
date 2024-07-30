@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@
 #include "ManifestDownloader.h"
 #include "mpd-parser/ManifestParser.h"
 #include "mpd-parser/Types.h"
+#include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
 #include "ipp2/PlaybackProperties.h"
 #include "ipp2/clients/Url.h"
@@ -32,7 +33,7 @@ namespace streamer {
 namespace {
 DEFINE_DEFAULT_CAT("MABR.STRMR.MNDOWN");
 
-constexpr std::chrono::nanoseconds DEFAULT_UPDATE_PERIOD{std::chrono::seconds{2}};
+std::chrono::nanoseconds const DEFAULT_UPDATE_PERIOD = std::chrono::seconds{2};
 
 std::unique_ptr<mpd::Manifest> parseManifest(std::string const& url, std::string const& manifest)
 {
@@ -58,7 +59,11 @@ ManifestDownloader::ManifestDownloader(ipp2::Properties const& props, ManifestDo
 
 ManifestDownloader::~ManifestDownloader()
 {
-    active.store(false);
+    {
+        ipp2::LockGuard lock{mtx};
+        active = false;
+    }
+    cond.notify_one();
     if (thread.joinable()) {
         thread.join();
     }
@@ -66,20 +71,24 @@ ManifestDownloader::~ManifestDownloader()
 
 void ManifestDownloader::run()
 {
-    while (continueDownload()) {
+    ipp2::UniqueLock lock{mtx};
+    while (active) {
         auto updatePeriod = DEFAULT_UPDATE_PERIOD;
-        auto const res = curl->get(url);
-        if (res.curlStatus == ipp2::CurlResult::ok) {
-            auto manifest = parseManifest(url, buffer);
-            auto const& params = manifest->getParams();
-            log_debug("Downloaded manifest published at: " << params.getPublishTime().time_since_epoch().count());
+        {
+            auto unlock = ipp2::make_unlocker(lock);
+            auto const res = curl->get(url);
+            if (res.curlStatus == ipp2::CurlResult::ok) {
+                auto manifest = parseManifest(url, buffer);
+                auto const& params = manifest->getParams();
+                updatePeriod = params.getMinimumUpdatePeriod();
+                log_debug("Downloaded manifest published at: " << params.getPublishTime().time_since_epoch().count());
 
-            updatePeriod = params.getMinimumUpdatePeriod();
-            listener.onManifest(std::move(manifest), std::move(buffer));
-        } else {
-            log_error("Download of " << url << " failed with " << res.curlStatus);
+                listener.onManifest(std::move(manifest), std::move(buffer));
+            } else {
+                log_error("Download of " << url << " failed with " << res.curlStatus);
+            }
         }
-        std::this_thread::sleep_for(updatePeriod);
+        cond.wait_for(lock, updatePeriod, [this](){ return !active; });
     }
 }
 
@@ -96,7 +105,8 @@ void ManifestDownloader::clearData()
 
 bool ManifestDownloader::continueDownload()
 {
-    return active.load();
+    ipp2::LockGuard lock{mtx};
+    return active;
 }
 
 } // namespace streamer

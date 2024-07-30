@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,7 +26,6 @@
 #include "ipp2/Properties.h"
 #include "ipp2/Timer.h"
 #include "ipp2/clients/IpAddress.h"
-#include <atomic>
 #include <mutex>
 
 namespace mcast {
@@ -43,7 +42,7 @@ class McastMapper final : public FileListener, public SourceStateListener
 {
   public:
     McastMapper(ipp2::Properties const& cfg, MapperListener& _mapperLstnr);
-    McastMapper(Channels const& _channels);
+    McastMapper(ipp2::Properties const& cfg, Channels const& _channels);
     ~McastMapper();
 
     bool mappingAvailable() const;
@@ -51,11 +50,14 @@ class McastMapper final : public FileListener, public SourceStateListener
     ipp2::IpAddress getAnyGroup(ipp2::IpFamily ipFamily) const;
 
   private:
+    void limitMcastTracks(McastTracks& mcastTracks) const;
+
     void joinNextCtrlChannel();
     void onCtrlChMonitorTimeout(int timeoutId);
 
     void onFileStarted(FileWrapper const& file) override;
     void onFileReceived(FileWrapperPtr file) override;
+    void onFileInvalid() override;
 
     void onSourceReactivated(ipp2::IpAddress const& source) override;
 
@@ -71,7 +73,6 @@ class McastMapper final : public FileListener, public SourceStateListener
     SourcesMgr ctrlChSrcMgr;
     FileRcvUptr ctrlChRcv;
 
-    std::atomic_bool ctrlChActive{};
     ipp2::Timer ctrlChMonitor;
 
     Channels channels;      // channels sorted by channel id and then by IP family (ipv6 goes first)

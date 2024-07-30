@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,12 +18,12 @@
  */
 
 #include "McastMapper.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/Serializer.h"
 #include "ipp2/StringUtils.h"
-#include "ipp2/api/Types.h"
+#include "ipp2/Types.h"
 #include <algorithm>
 #include <cassert>
 
@@ -35,6 +35,7 @@ DEFINE_DEFAULT_CAT("MABR.MAPPER");
 enum TimeoutId
 {
     timeout_join,
+    timeout_joined,
     timeout_monitor,
     timeout_reactivate,
 };
@@ -44,9 +45,9 @@ enum TimeoutId
 McastMapper::McastMapper(ipp2::Properties const& cfg, MapperListener& _mapperLstnr)
     : mapperLstnr{&_mapperLstnr}
     , config{cfg}
-    , ctrlChannels{ipp2::serializer::deserialize<ipp2::McastAddresses>(config.get<std::string>(MabrProperty::ctrl_channels))}
+    , ctrlChannels{ipp2::serializer::deserialize<ipp2::McastAddresses>(config.get<std::string>(ipp2::McastProperty::ctrl_channels))}
     , currCtrlChIt{ctrlChannels.end()}
-    , ctrlChSrcMgr{DEFAULT_CAT, *this, "ctrl channels"}
+    , ctrlChSrcMgr{ipp::logger::DebugCtx{DEFAULT_CAT, "ctrlchsrc"}, *this}
     , ctrlChMonitor{[this](int timeoutId){ onCtrlChMonitorTimeout(timeoutId); }}
 {
     assert(!ctrlChannels.empty());
@@ -55,8 +56,9 @@ McastMapper::McastMapper(ipp2::Properties const& cfg, MapperListener& _mapperLst
     joinNextCtrlChannel();
 }
 
-McastMapper::McastMapper(Channels const& _channels)
-    : ctrlChSrcMgr{DEFAULT_CAT, *this, "ctrl channels"}
+McastMapper::McastMapper(ipp2::Properties const& cfg, Channels const& _channels)
+    : config{cfg}
+    , ctrlChSrcMgr{ipp::logger::DebugCtx{DEFAULT_CAT, "ctrlchsrc"}, *this}
     , ctrlChMonitor{{}}
     , channels{_channels}
 {
@@ -93,8 +95,8 @@ McastTracks McastMapper::getMapping(SessionInfo const& sessInfo) const
     for (; mcastChIt != channels.end() && ipp2::startsWith(mcastChIt->id, sessInfo.channelId); ++mcastChIt) {
         // group session tracks by stream
         std::map<ipp2::StreamType, std::vector<std::size_t>> sessTracks;
-        for(std::size_t index = 0; index < sessInfo.tracksInfo.size(); ++index) {
-            sessTracks[sessInfo.tracksInfo[index].track.stream].push_back(index);
+        for(std::size_t index = 0; index < sessInfo.tracks.size(); ++index) {
+            sessTracks[sessInfo.tracks[index].stream].push_back(index);
         }
 
         for (auto const& streamTracks : sessTracks) {
@@ -111,9 +113,9 @@ McastTracks McastMapper::getMapping(SessionInfo const& sessInfo) const
                 auto const& selLayers = layersInfo.selLayers;
                 auto const selLayersDefined = !selLayers.empty();
                 for (std::size_t i = 0; i < streamTracksMap.size(); ++i) {
-                    auto const& trackInfo = sessInfo.tracksInfo[streamTracksMap[i]];
+                    auto const& track = sessInfo.tracks[streamTracksMap[i]];
 
-                    auto const selLayerIt = std::find_if(selLayers.begin(), selLayers.end(), [&trackInfo](auto const& l){ return trackInfo.track.id == l.id; });
+                    auto const selLayerIt = std::find_if(selLayers.begin(), selLayers.end(), [&track](auto const& l){ return track.id == l.id; });
                     auto const layerSelected = !selLayersDefined || selLayerIt != selLayers.end();
                     if (layerSelected) {
 
@@ -145,13 +147,12 @@ McastTracks McastMapper::getMapping(SessionInfo const& sessInfo) const
                         }
 
                         // if current track was already added to the list, just register additional group IP
-                        auto mcastTrackIt = std::find_if(mcastTracks.begin(), mcastTracks.end(), [&trackInfo](auto const& mcastTrack){ return mcastTrack.track.id == trackInfo.track.id; });
+                        auto mcastTrackIt = std::find_if(mcastTracks.begin(), mcastTracks.end(), [&track](auto const& mcastTrack){ return mcastTrack.track.id == track.id; });
                         if (mcastTrackIt != mcastTracks.end()) {
                             mcastTrackIt->mcGroups[layerIp.getIpFamily()] = layerIp;
                         } else {
                             McastTrack mcTrack;
-                            mcTrack.track = trackInfo.track;
-                            mcTrack.filesPrefix = trackInfo.filesPrefix;
+                            mcTrack.track = track;
                             mcTrack.mcGroups[layerIp.getIpFamily()] = layerIp;
                             mcastTracks.emplace_back(std::move(mcTrack));
                         }
@@ -164,13 +165,15 @@ McastTracks McastMapper::getMapping(SessionInfo const& sessInfo) const
                     //  so number of generated mcast tracks should be equal to number of selected layers
                     std::string tracksStr;
                     for (auto trackIndex : streamTracksMap) {
-                        tracksStr.append(sessInfo.tracksInfo[trackIndex].track.id);
+                        tracksStr.append(sessInfo.tracks[trackIndex].id).append(" ");
                     }
                     log_warning("[" << mcastChIt->id << "] inconsistent mapping for manifest tracks: " << tracksStr);
                 }
             }
         }
     }
+
+    limitMcastTracks(mcastTracks);
 
     for (auto const& mcastTrack : mcastTracks) {
         static auto const groupsPrinter = [](std::map<ipp2::IpFamily, ipp2::IpAddress> const& groups){
@@ -206,6 +209,31 @@ ipp2::IpAddress McastMapper::getAnyGroup(ipp2::IpFamily ipFamily) const
     return group;
 }
 
+void McastMapper::limitMcastTracks(McastTracks& mcastTracks) const
+{
+    auto const mcastVideoTracksLimit = config.get<unsigned int>(ipp2::McastProperty::mcast_video_streams_limit);
+    if (mcastVideoTracksLimit) {
+
+        std::map<unsigned int, std::string> mcastVideoTracks;
+        for (auto const& mcastTrack : mcastTracks) {
+            if (mcastTrack.track.stream == ipp2::StreamType::video) {
+                mcastVideoTracks.emplace(mcastTrack.track.repBandwidth, mcastTrack.track.id);
+            }
+        }
+
+        auto noOfTracksToRemove = (mcastVideoTracks.size() > mcastVideoTracksLimit ? mcastVideoTracks.size() - mcastVideoTracksLimit : 0);
+        auto trackToRemoveInfoIt = mcastVideoTracks.begin();
+        while (noOfTracksToRemove--) {
+            auto trackToRemoveIt = std::find_if(mcastTracks.begin(), mcastTracks.end(), [&trackToRemoveInfoIt](auto const& mcastTrack){
+                return mcastTrack.track.id == trackToRemoveInfoIt->second;
+            });
+            assert(trackToRemoveIt != mcastTracks.end());
+            mcastTracks.erase(trackToRemoveIt);
+            ++trackToRemoveInfoIt;
+        }
+    }
+}
+
 void McastMapper::joinNextCtrlChannel()
 {
     auto const src = ctrlChSrcMgr.getNextSource();
@@ -213,9 +241,9 @@ void McastMapper::joinNextCtrlChannel()
         currCtrlChIt = std::find_if(ctrlChannels.begin(), ctrlChannels.end(), [&src](auto const& ctrlCh){ return ctrlCh.source == src; });
         assert(currCtrlChIt != ctrlChannels.end());
         log_debug("switching to control channel: " << *currCtrlChIt);
-        ctrlChRcv = createFileReceiver(DEFAULT_CAT, *this, config.get<bool>(MabrProperty::ssm_enabled), *currCtrlChIt);
+        ctrlChRcv = createFileReceiver(ipp::logger::DebugCtx{DEFAULT_CAT, "ctrlch"}, *this, config.get<bool>(ipp2::McastProperty::ssm_enabled), *currCtrlChIt);
 
-        ctrlChMonitor.setTimeout(config.get<std::chrono::milliseconds>(MabrProperty::join_timeout), timeout_join);
+        ctrlChMonitor.setTimeout(config.get<std::chrono::milliseconds>(ipp2::McastProperty::join_timeout), timeout_join);
     } else {
         log_warning("no active control channel available");
         currCtrlChIt = ctrlChannels.end();
@@ -224,44 +252,44 @@ void McastMapper::joinNextCtrlChannel()
 
 void McastMapper::onCtrlChMonitorTimeout(int timeoutId)
 {
-    std::string const timeoutStr = (timeoutId == timeout_join ? "join" : (timeoutId == timeout_monitor ? "monitor" : "reactivate"));
-    log_debug("[" << (currCtrlChIt != ctrlChannels.end() ? ipp2::to_string(currCtrlChIt->source) : "") << "] " << timeoutStr << " timeout, control channel state: " << ctrlChActive);
+    auto ctrlChActive = false;
 
-    if (timeoutId == timeout_join) {
+    if (timeoutId == timeout_join || timeoutId == timeout_joined) {
+        assert(ctrlChRcv);
+        ctrlChActive = (timeoutId == timeout_joined || ctrlChRcv->testAndClearMcastActive());
         if (ctrlChActive) {
-            ctrlChMonitor.setInterval(config.get<std::chrono::milliseconds>(MabrProperty::source_monitor_timeout), timeout_monitor);
+            ctrlChMonitor.setInterval(config.get<std::chrono::milliseconds>(ipp2::McastProperty::source_monitor_timeout), timeout_monitor);
         }
     } else if (timeoutId == timeout_monitor) {
-        if (!ctrlChActive) {
-            ctrlChMonitor.reset();
-        }
+        assert(ctrlChRcv);
+        ctrlChActive = ctrlChRcv->testAndClearMcastActive();
     } else if (timeoutId == timeout_reactivate) {
         // reactivate all sources and rejoin primary one;
         //  even though activity has been detected just for primary source, don't leave secondary sources in permanent inactive state
-        for (auto const& ctrlCh : ctrlChannels) {
-            ctrlChSrcMgr.reactivateSource(ctrlCh.source);
-        }
+        ctrlChSrcMgr.reactivateSources();
     }
 
     auto const rejoinPrimarySrc = (timeoutId == timeout_reactivate);
     if (!ctrlChActive || rejoinPrimarySrc) {
+        ctrlChMonitor.reset();
         ctrlChRcv.reset();
         if (!rejoinPrimarySrc && currCtrlChIt != ctrlChannels.end()) {
             ctrlChSrcMgr.deactivateSource(config, currCtrlChIt->source);
         }
         joinNextCtrlChannel();
     }
-    ctrlChActive = false;
 }
 
 void McastMapper::onFileStarted(FileWrapper const& file)
 {
-    ctrlChActive = true;
+    if (ctrlChMonitor.getUserParam() == timeout_join) {
+        ctrlChMonitor.setTimeout(ipp2::noDelay, timeout_joined);
+    }
 }
 
 void McastMapper::onFileReceived(FileWrapperPtr file)
 {
-    auto const isChannelsCfgFile = (config.get<std::string>(MabrProperty::mcast_cfg_file) == file->getPath());
+    auto const isChannelsCfgFile = (config.get<std::string>(ipp2::McastProperty::mcast_cfg_file) == file->getPath());
     auto const channelsVersionUpdated = isChannelsCfgFile && file->completed() && (channelsVersion != file->getVersion());
     if (channelsVersionUpdated) {
         {
@@ -280,10 +308,15 @@ void McastMapper::onFileReceived(FileWrapperPtr file)
     }
 }
 
+void McastMapper::onFileInvalid()
+{
+    log_error("invalid control channel data");
+}
+
 void McastMapper::onSourceReactivated(ipp2::IpAddress const& source)
 {
     // trigger joining reactivated source
-    ctrlChMonitor.setTimeout(std::chrono::milliseconds::zero(), timeout_reactivate);
+    ctrlChMonitor.setTimeout(ipp2::noDelay, timeout_reactivate);
 }
 
 void McastMapper::printChannels() const
@@ -292,7 +325,7 @@ void McastMapper::printChannels() const
         std::string out;
         out.append(ipp2::to_string("[", lInfo.baseIp, ", ", lInfo.ipAddrIncrement, "/", lInfo.ipPortIncrement, ", ", lInfo.availableIps, "] "));
         for (auto const& l : lInfo.selLayers) {
-            out.append(l.id);
+            out.append(l.id).append(" ");
         }
         return out;
     };

@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,9 +18,9 @@
  */
 
 #include "FileRepairer.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/StringUtils.h"
 #include "ipp2/TimeTracker.h"
 #include "ipp2/clients/CurlProperties.h"
@@ -36,7 +36,7 @@ std::size_t const initBufferSize = 1500;
 }
 
 FileRepairer::FileRepairer(ipp2::Properties const& cfg)
-    : ucSource{cfg.get<std::string>(MabrProperty::ucast_source)}
+    : ucSource{cfg.get<std::string>(ipp2::McastProperty::ucast_source)}
 {
     auto cfgCp = cfg;
     cfgCp.set(ipp2::CurlProperty::ranges_supported, true);

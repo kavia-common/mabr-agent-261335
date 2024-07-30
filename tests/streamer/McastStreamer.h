@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,7 +33,7 @@ namespace streamer {
 class McastStreamer final : private FileDownloaderListener
 {
   public:
-    McastStreamer(ipp2::Properties const& cfg, PacketManglerConfig const& manglerConfig);
+    McastStreamer(ipp2::Properties const& _cfg, PacketManglerConfig const& manglerConfig);
     ~McastStreamer();
 
   private:
@@ -43,10 +43,12 @@ class McastStreamer final : private FileDownloaderListener
     void sendCtrlChannelConfig();
 
   private:
+    ipp2::Properties const& cfg;
+
     std::map<ipp2::StreamType, ipp2::IpAddress> streamersCfg;
     std::unordered_map<std::string, FileStreamer> streamers;
 
-    FileStreamer ctrlChannel;
+    FileStreamer ctrlChannelStreamer;
     ipp2::Timer ctrlChannelTimer;
     File ctrlChannelConfig;
 

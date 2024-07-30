@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,7 +19,9 @@
 
 #include "FileStreamer.h"
 #include "Config.h"
+#include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
+#include "ipp2/TimeTracker.h"
 #include <cassert>
 
 namespace mcast {
@@ -28,19 +30,37 @@ namespace streamer {
 namespace {
 DEFINE_DEFAULT_CAT("MABR.STRMR.FLSTRM");
 
-constexpr size_t NUMBER_OF_EMPTY_PACKETS{config::emptyPacketsDuration / config::emptyPacketDelay};
-
 bool isValid(File const& file)
 {
     return !file.name.empty();
 }
 
+
+struct SendFreq
+{
+    std::size_t seriesCnt{};                   // number of packets to be sent as a series without any breaks
+    std::chrono::milliseconds interBreak{0};   // break between sending consecutive packets series
+};
+
+SendFreq getSendFreq(std::size_t fileSize, std::chrono::milliseconds sendTime)
+{
+    int const expectedChunksNo = fileSize / config::chunkSize + 1;
+
+    SendFreq freq;
+    freq.seriesCnt = (expectedChunksNo < 100 ? 1 : 10);      // 10 for bigger files to limit amount of sleeps
+    if (sendTime != std::chrono::milliseconds::zero() && expectedChunksNo < sendTime.count()) {
+        freq.interBreak = std::chrono::milliseconds{(sendTime.count() - expectedChunksNo / freq.seriesCnt) / (expectedChunksNo / freq.seriesCnt)};
+    }
+    return freq;
+};
+
 } // namespace
 
-FileStreamer::FileStreamer(ipp2::StreamType stream, ipp2::IpAddress const& mcastGroup, PacketMangler _mangler)
-    : streamType{stream}
+FileStreamer::FileStreamer(ipp2::Properties const& _cfg, ipp2::StreamType _stream, ipp2::IpAddress const& mcastGroup, PacketMangler _mangler)
+    : cfg{_cfg}
+    , stream{_stream}
     , mcGroup{mcastGroup}
-    , skipManifest{streamType != ipp2::StreamType::video}
+    , msyncWriter{cfg.get<unsigned int>(config::key::msyncVersion)}
     , mangler{std::move(_mangler)}
     , socket{mcastGroup}
     , thread{&FileStreamer::run, this}
@@ -50,7 +70,6 @@ FileStreamer::FileStreamer(ipp2::StreamType stream, ipp2::IpAddress const& mcast
 FileStreamer::~FileStreamer()
 {
     active.store(false);
-    cv.notify_one();
     if (thread.joinable()) {
         thread.join();
     }
@@ -58,16 +77,13 @@ FileStreamer::~FileStreamer()
 
 ipp2::StreamType FileStreamer::type() const
 {
-    return streamType;
+    return stream;
 }
 
 void FileStreamer::push(File file)
 {
-    {
-        std::lock_guard<std::mutex> lk(mutex);
-        queue.push(std::move(file));
-    }
-    cv.notify_one();
+    ipp2::LockGuard lock{mutex};
+    queue.push(std::move(file));
 }
 
 void FileStreamer::run()
@@ -75,8 +91,7 @@ void FileStreamer::run()
     while (active.load()) {
         File file;
         {
-            std::unique_lock<std::mutex> lk(mutex);
-            cv.wait(lk, [this] { return !active.load() || !queue.empty(); });
+            ipp2::UniqueLock lock{mutex};
             if (!queue.empty()) {
                 file = std::move(queue.front());
                 queue.pop();
@@ -85,54 +100,61 @@ void FileStreamer::run()
         if (isValid(file)) {
             switch (file.type) {
                 case FileType::manifest:
-                    if (!skipManifest) {
+                    if (stream == ipp2::StreamType::video && cfg.get<bool>(config::key::sendManifest)) {
                         manifest = std::move(file);
-                        log_trace("Updated manifest: " << manifest.name << "; size " << manifest.data.size());
+                        log_debug("updated manifest: " << manifest.name << ", size: " << manifest.data.size());
                     }
                     break;
                 case FileType::header:
-                    header = std::move(file);
-                    log_debug("Updated header: " << header.name << "; size " << header.data.size());
+                    if (cfg.get<bool>(config::key::sendInitSegment)) {
+                        header = std::move(file);
+                        log_debug("updated header: " << header.name << ", size: " << header.data.size());
+                    }
                     break;
                 case FileType::segment:
                     onSegment(std::move(file));
                     break;
                 case FileType::config:
-                    // control channel is low bandwidth channel - send chunks slowly
-                    send(file, std::chrono::milliseconds(700));
+                    send(file, cfg.get<std::chrono::milliseconds>(config::key::liveCatalogSendTimeMs));
                     break;
                 default:
-                    log_warning("Unexpected file type " << static_cast<int>(file.type));
+                    log_warning("unexpected file type " << static_cast<int>(file.type));
                     break;
             }
+        } else {
+            // send empty packets if there is nothing else to send (i.e. when no new segment was added to the manifest between manifest updates)
+            sendEmptyPackets(std::chrono::milliseconds(100));
         }
     }
 }
 
 void FileStreamer::onSegment(File segment)
 {
-    if (!isValid(header)) {
-        log_warning("Dropping segment " << segment.name << " - invalid header");
-    } else if (!skipManifest && !isValid(manifest)) {
-        log_warning("Dropping segment " << segment.name << " - invalid manifest");
-    } else {
-        try {
-            send(segment);
+    try {
+        // decrease requested segment streaming time by 10% to make space for empty packets
+        // if manifest should be streamed - decrease requested segment streaming time by additional 10%
+        auto const requestedSendTime = std::chrono::milliseconds{(int)(cfg.get<int>(config::key::segmentSendTimeMs) * (isValid(manifest) ? 0.8 : 0.9))};
+
+        auto const realSendTime = ipp2::callTimedFunc([&](){
+            // decrease requested segment streaming time by 10% to make space for empty packets
+            // if manifest should be streamed - decrease requested segment streaming time by additional 10%
+            send(segment, requestedSendTime);
+        });
+        if (isValid(header)) {
             send(header);
-            if (!skipManifest) {
-                send(manifest);
-            }
-            sendEmptyPackets();
         }
-        catch (std::exception const& e) {
-            log_error("Sending segment " << segment.name << " failed with: " << e.what());
+        if (isValid(manifest)) {
+            send(manifest);
         }
+        sendEmptyPackets(requestedSendTime - realSendTime);
+    } catch (std::exception const& e) {
+        log_error("sending segment " << segment.name << " error: " << e.what());
     }
 }
 
-void FileStreamer::send(File const& file, std::chrono::milliseconds delayBetweenChunks)
+void FileStreamer::send(File const& file, std::chrono::milliseconds sendTime)
 {
-    log_debug("[" << mcGroup << "] Sending file " << file.name);
+    ipp2::TimeTracker tt{DEFAULT_CAT, ipp2::to_string("[", mcGroup, "] sending ", stream, " file ", file.name, " of size ", file.data.size())};
 
     msyncWriter.setFile(file);
     mangler.setFile(file);
@@ -140,15 +162,19 @@ void FileStreamer::send(File const& file, std::chrono::milliseconds delayBetween
     sendInfo();
     // TODO send HTTP headers msync packet
 
-    size_t sentChunksCounter = 0;
+    auto const sendFreq = getSendFreq(file.data.size(), sendTime);
+
+    size_t sentChunksCnt = 0;
     size_t offset = 0;
     while (offset < file.data.size()) {
-        if (sentChunksCounter && (sentChunksCounter % config::fileInfoRedundancyPacketFrequency) == 0) {
+        if (sentChunksCnt && sentChunksCnt % config::fileInfoRedundancyPacketFrequency == 0) {
             sendInfo();
         }
         offset += sendChunk(file, offset);
-        std::this_thread::sleep_for(delayBetweenChunks);
-        ++sentChunksCounter;
+        if (sentChunksCnt && sentChunksCnt % sendFreq.seriesCnt == 0) {
+            std::this_thread::sleep_for(sendFreq.interBreak);
+        }
+        ++sentChunksCnt;
     }
     packet = mangler.getDelayedPacket();
     socket.send(packet.data(), packet.size());
@@ -174,13 +200,14 @@ size_t FileStreamer::sendChunk(File const& file, size_t offset)
     return payloadSize;
 }
 
-void FileStreamer::sendEmptyPackets()
+void FileStreamer::sendEmptyPackets(std::chrono::milliseconds sendTime)
 {
-    for (size_t i = 0; i < NUMBER_OF_EMPTY_PACKETS; ++i) {
+    auto const emptyPacketsNo = std::max(10, (int)(sendTime / config::emptyPacketsFrequency));
+    for (auto i = 0; i < emptyPacketsNo; ++i) {
         packet.reset();
         rtpWriter.write(packet);
         socket.send(packet.data(), packet.size());
-        std::this_thread::sleep_for(config::emptyPacketDelay);
+        std::this_thread::sleep_for(config::emptyPacketsFrequency);
     }
 }
 

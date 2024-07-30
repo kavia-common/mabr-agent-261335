@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,9 +18,9 @@
  */
 
 #include "MabrAgent.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/PlaybackProperties.h"
 #include <algorithm>
 #include <cassert>
@@ -104,7 +104,7 @@ void MabrAgent::reactivateMcast(std::string const& sessionId)
 ipp2::HttpResponse MabrAgent::onHttpGet(ipp2::HttpRequest const& request)
 {
     std::string sessionId;
-    auto sessionIdPresent = request.headers.getHeader(ipp2::HttpHeaders::Field::playbackSessionId, sessionId);
+    auto const sessionIdPresent = request.headers.getHeader(ipp2::HttpHeaders::Field::playbackSessionId, sessionId);
     assert(sessionIdPresent);
 
     SessionSptr session;
@@ -131,7 +131,9 @@ ipp2::HttpResponse MabrAgent::onHttpGet(ipp2::HttpRequest const& request)
 
     ipp2::HttpResponse response;
     if (session) {
-        session->getFile(request.path, response);
+        TrackId trackId;
+        request.headers.getHeader(ipp2::HttpHeaders::Field::mcastTrackId, trackId);
+        session->getFile(trackId, request.path, response);
     } else {
         log_error("no session found for " << request.path);
     }

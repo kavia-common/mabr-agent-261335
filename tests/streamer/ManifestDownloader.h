@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,14 +19,15 @@
 
 #pragma once
 
-#include <atomic>
-#include <memory>
-#include <string>
-#include <thread>
 #include "agent/Types.h"
 #include "mpd-parser/Manifest.h"
 #include "ipp2/Properties.h"
 #include "ipp2/clients/CurlClient.h"
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
 
 namespace mcast {
 namespace streamer {
@@ -54,7 +55,10 @@ class ManifestDownloader final : private ipp2::CurlListener
     std::string const url;
     std::unique_ptr<ipp2::CurlClient> curl;
     DataBuffer buffer;
-    std::atomic_bool active{true};
+
+    bool active{true};
+    std::mutex mtx;
+    std::condition_variable cond;
     std::thread thread;
 };
 

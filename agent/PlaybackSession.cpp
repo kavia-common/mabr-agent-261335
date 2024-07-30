@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,8 +18,8 @@
  */
 
 #include "PlaybackSession.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/PlaybackProperties.h"
 #include <cassert>
 
@@ -33,7 +33,7 @@ PlaybackSession::PlaybackSession(ipp2::Properties const& cfg, SourcesMgr& source
     : sessionLstnr{sessLstnr}
     , reporter{rptr}
     , sessionId{ipp2::getSessionId(cfg)}
-    , ucSource{cfg.get<std::string>(MabrProperty::ucast_source)}
+    , ucSource{cfg.get<std::string>(ipp2::McastProperty::ucast_source)}
     , cache{cfg}
     , repairer{cfg}
     , mcastSession{cfg, sourcesMgr, cache, repairer, *this, rptr}
@@ -101,29 +101,27 @@ void PlaybackSession::setTrack(Track const& track)
     }
 }
 
-void PlaybackSession::getFile(std::string const& path, ipp2::HttpResponse& response)
+void PlaybackSession::getFile(TrackId const& trackId, std::string const& path, ipp2::HttpResponse& response)
 {
-    // mcast part of statistics shall be updated only when using mcast cache data is expected (mcast source is active and track is mcast-enabled)
-    auto updateMcStats = false;
-    auto mcCacheHit = false;
-
-    if (mcastSessionState.load() == McastSessionState::active) {
-        TrackId trackId;
-        mcCacheHit = cache.read(path, trackId, response.data);
-        if (mcCacheHit) {
-            response.httpStatus = ipp2::HttpStatusCode::success_ok;
-        } else {
-            response.httpStatus = ipp2::HttpStatusCode::redirection_temporary_redirect;
+    switch (mcastSessionState.load()) {
+        case McastSessionState::active: {
+            if (cache.read(trackId, path, response.data)) {
+                response.httpStatus = ipp2::HttpStatusCode::success_ok;
+            } else {
+                response.httpStatus = ipp2::HttpStatusCode::redirection_temporary_redirect;
+            }
+            break;
         }
-        updateMcStats = mcastSourceActive.load(std::memory_order_consume) && !trackId.empty();
-    } else if (mcastSessionState.load() == McastSessionState::pending) {
-        // waiting for session config, apply temporary redirect
-        response.httpStatus = ipp2::HttpStatusCode::redirection_temporary_redirect;
-    } else {
-        response.httpStatus = ipp2::HttpStatusCode::redirection_permanent_redirect;
+        case McastSessionState::pending:
+            // waiting for session config, apply temporary redirect
+            response.httpStatus = ipp2::HttpStatusCode::redirection_temporary_redirect;
+            break;
+        case McastSessionState::inactive:
+            response.httpStatus = ipp2::HttpStatusCode::redirection_permanent_redirect;
+            break;
     }
 
-    reporter.onFileRequested(path, updateMcStats, mcCacheHit);
+    reporter.onFileRequested(trackId, mcastSourceActive.load(std::memory_order_consume), (response.httpStatus == ipp2::HttpStatusCode::success_ok));
 
     if (response.httpStatus != ipp2::HttpStatusCode::success_ok) {
         if (mcastSourceSwitching.load(std::memory_order_consume)) {

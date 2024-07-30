@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,14 +18,13 @@
  */
 
 #include "McastCache.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/FileSystem.h"
 #include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/StringUtils.h"
 #include "ipp2/TimeTracker.h"
 #include "ipp2/clients/Url.h"
-#include "ipp2/api/IpPlayerApi.h"
 #include <algorithm>
 #include <cassert>
 #include <cctype>
@@ -42,9 +41,9 @@ McastCache::CacheData::CacheData(unsigned int cacheSize)
 }
 
 McastCache::McastCache(ipp2::Properties const& cfg)
-    : cacheSize{cfg.get<std::size_t>(MabrProperty::cache_size)}
-    , requestTimeout{cfg.get<std::chrono::milliseconds>(MabrProperty::request_timeout)}
-    , dumpDir{cfg.get<std::string>(MabrProperty::dump_dir)}
+    : cacheSize{cfg.get<std::size_t>(ipp2::McastProperty::cache_size)}
+    , requestTimeout{cfg.get<std::chrono::milliseconds>(ipp2::McastProperty::request_timeout)}
+    , dumpDir{cfg.get<std::string>(ipp2::McastProperty::dump_dir)}
 {
 }
 
@@ -53,10 +52,9 @@ void McastCache::setup(McastTracks const& mcTracks)
     ipp2::LockGuard lock{mutex};
 
     for (auto const& mcTrack : mcTracks) {
-        auto it = cache.emplace(std::piecewise_construct,
+        cache.emplace(std::piecewise_construct,
             std::forward_as_tuple(mcTrack.track.id),
-            std::forward_as_tuple(cacheSize)).first;
-        it->second.filesPrefix = mcTrack.filesPrefix;
+            std::forward_as_tuple(cacheSize));
     }
 }
 
@@ -93,13 +91,26 @@ void McastCache::skipFileInProgress(TrackId const& trackId, std::string const& p
     cacheData.filesInProgressCond.notify_one();
 }
 
+void McastCache::clear(TrackId const& trackId)
+{
+    ipp2::LockGuard lock{mutex};
+
+    auto cacheIt = cache.find(trackId);
+    if (cacheIt != cache.end()) {
+        auto& cacheData = cacheIt->second;
+        cacheData.files.clear();
+
+        cacheData.filesInProgress.clear();
+        cacheData.filesInProgressCond.notify_one();
+    }
+}
+
 void McastCache::write(TrackId const& trackId, FilePtr file)
 {
     ipp2::LockGuard lock{mutex};
 
     auto cacheIt = cache.find(trackId);
     assert(cacheIt != cache.end());
-
     auto& cacheData = cacheIt->second;
 
     // see related comment in skipFileInProgress
@@ -107,56 +118,27 @@ void McastCache::write(TrackId const& trackId, FilePtr file)
         cacheData.filesInProgress.pop_front();
     }
     assert(!cacheData.filesInProgress.empty());
-    if (!ipp2::startsWith(file->path, cacheData.filesPrefix)) {
-        log_error("[" << trackId << "] unexpected file path: " << file->path << ", expected prefix: " << cacheData.filesPrefix);
-        throw std::runtime_error(ipp2::to_string(McastLeaveReason::invalidMcastMapping));
-    }
 
     dump(trackId, *file);
 
-    // update header info:
-    // assume that header file is the file which is received multiple times (is already cached)
-    auto const isHeaderName = (cacheData.header && cacheData.header->path == file->path);
-    auto const isHeader = isHeaderName || find(file->path, cacheData);
-    if (isHeader) {
-        if (!isHeaderName) {
-            log_debug("[" << trackId << "] header info updated: " << file->path);
-        }
-        cacheData.header = std::move(file);
-    } else {
-        cacheData.files.push_back(std::move(file));
-    }
-
+    cacheData.files.push_back(std::move(file));
     cacheData.filesInProgress.pop_front();
     cacheData.filesInProgressCond.notify_one();
 }
 
-bool McastCache::read(std::string const& path, TrackId& trackId, DataBuffer& file)
+bool McastCache::read(TrackId const& trackId, std::string const& path, DataBuffer& file)
 {
     auto fileFound = false;
 
     ipp2::UniqueLock lock{mutex};
 
-    // find a group with files prefix matching requested path
-    auto groupCacheIt = std::find_if(cache.begin(), cache.end(), [&path](auto const& cacheEntry){
-        return ipp2::startsWith(path, cacheEntry.second.filesPrefix);
-    });
+    auto groupCacheIt = cache.find(trackId);
     if (groupCacheIt != cache.end()) {
         auto& cacheData = groupCacheIt->second;
 
-        // notify track related to file request, no matter if requested file is found in cache or not
-        trackId = groupCacheIt->first;
-
-        auto const isHeaderRequest = (cacheData.header && cacheData.header->path == path);
-        if (isHeaderRequest) {
-            assert(cacheData.header);
-            file = cacheData.header->data;
-            fileFound = true;
-        } else {
-            fileFound = read(path, cacheData, file);
-        }
+        fileFound = read(path, cacheData, file);
         if (!fileFound) {
-            // if requested file is not yet cached, but it's already being received - wait
+            // if requested file is not yet cached, but it's currently being received - wait
 
             auto isFileInProgressFn = [&cacheData, &path](){
                 return std::find(cacheData.filesInProgress.begin(), cacheData.filesInProgress.end(), path) != cacheData.filesInProgress.end();
@@ -164,11 +146,9 @@ bool McastCache::read(std::string const& path, TrackId& trackId, DataBuffer& fil
 
             auto waitSuccess = false;
             if (isFileInProgressFn()) {
-                ipp2::TimeTracker tt{DEFAULT_CAT, ipp2::to_string("waiting for file ", path)};
+                auto const ttStart = ipp2::timeTrackerStart();
                 waitSuccess = cacheData.filesInProgressCond.wait_for(lock, requestTimeout, [&isFileInProgressFn](){ return !isFileInProgressFn(); });
-                if (!waitSuccess) {
-                    tt.append(" - TIMEOUT");
-                }
+                log_debug("[" << trackId << "] waiting for file " << path << " duration: " << (waitSuccess ? ipp2::to_string(ipp2::timeTrackerStop(ttStart).count(), "[ms]") : "TIMEOUT"));
             }
             if (waitSuccess) {
                 fileFound = read(path, cacheData, file);

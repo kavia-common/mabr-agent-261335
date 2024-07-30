@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -87,7 +87,6 @@ class McastSession final : public FileListener
         McastGroupId mcGroupId;
         ipp2::IpAddress mcGroup;
         FileRcvUptr mcReceiver;
-        McastState mcState{McastState::pending};
     };
 
     struct SourceData
@@ -99,6 +98,7 @@ class McastSession final : public FileListener
   private:
     void onFileStarted(FileWrapper const& file) override;
     void onFileReceived(FileWrapperPtr file) override;
+    void onFileInvalid() override;
 
     void doStart(McastSessionInfo const& sessInfo);
     void doStop(bool notify, std::string const& origin, McastLeaveReason leaveReason);
@@ -107,7 +107,7 @@ class McastSession final : public FileListener
     void doActivate();
 
     void doSetTrack(Track const& track);
-    void notifyTrackMcState(SelTrack& track, bool mcActive);
+    void notifyTrackMcState(SelTrack& track, bool mcActive, std::string const& origin);
 
     void doOnSourceMonitorTimeout(int);
 

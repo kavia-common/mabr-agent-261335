@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,7 +20,6 @@
 #pragma once
 
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -32,7 +31,7 @@
 #include "PacketMangler.h"
 #include "RtpWriter.h"
 #include "UdpSocket.h"
-#include "ipp2/api/Types.h"
+#include "ipp2/Types.h"
 #include "ipp2/clients/IpAddress.h"
 
 namespace mcast {
@@ -41,7 +40,7 @@ namespace streamer {
 class FileStreamer final
 {
   public:
-    FileStreamer(ipp2::StreamType stream, ipp2::IpAddress const& mcastGroup, PacketMangler mangler);
+    FileStreamer(ipp2::Properties const& _cfg, ipp2::StreamType _stream, ipp2::IpAddress const& mcastGroup, PacketMangler mangler);
     ~FileStreamer();
 
     ipp2::StreamType type() const;
@@ -50,16 +49,18 @@ class FileStreamer final
   private:
     void run();
     void onSegment(File segment);
-    void send(File const& file, std::chrono::milliseconds delayBetweenChunks = std::chrono::milliseconds::zero());
+    void send(File const& file, std::chrono::milliseconds sendTime = std::chrono::milliseconds::zero());
     void sendInfo();
     size_t sendChunk(File const& file, size_t offset);
-    void sendEmptyPackets();
+    void sendEmptyPackets(std::chrono::milliseconds sendTime);
     size_t writePayload(File const& file, size_t offset, Packet& packet) const;
 
   private:
-    ipp2::StreamType streamType;
+    ipp2::Properties const cfg;
+
+    ipp2::StreamType stream;
     ipp2::IpAddress const mcGroup;
-    bool const skipManifest;
+
     File header;
     File manifest;
     Packet packet;
@@ -70,7 +71,6 @@ class FileStreamer final
     std::queue<File> queue;
     std::atomic_bool active{true};
     std::mutex mutex;
-    std::condition_variable cv;
     std::thread thread;
 };
 

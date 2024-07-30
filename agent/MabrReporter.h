@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,10 +20,11 @@
 #pragma once
 
 #include "Types.h"
+#include "ipp2/Atomic.h"
 #include "ipp2/Timer.h"
 #include "ipp2/TimeTracker.h"
 #include "ipp2/clients/IpAddress.h"
-#include "ipp2/api/Types.h"
+#include "ipp2/api/mcast/Types.h"
 #include <map>
 
 namespace ipp2 {
@@ -39,8 +40,9 @@ class MabrReporter final
     ~MabrReporter();
 
     void clear();
-    void updateTracks(std::string const& sessionId, TracksInfo const& allTracks, McastTracks const& mcTracks);
-    void onFileRequested(std::string const& path, bool updateMcStats, bool hit);
+    void updateNetworkIface(std::string const& iface);
+    void updateTracks(std::string const& sessionId, Tracks const& allTracks, McastTracks const& mcTracks);
+    void onFileRequested(TrackId const& trackId, bool mcastActive, bool hit);
     void onFileRepairRequested(Track const& track);
     void onFileRepaired(Track const& track);
     void onFileSkipped(Track const& track);
@@ -61,12 +63,16 @@ class MabrReporter final
 
   private:
     ipp2::WsClientProxy& ippClient;
-    ipp2::HRTimePoint sourceJoinStart;
 
+    ipp2::Atomic<std::string> networkIface;
+
+    std::string mcastSessionId;
+    std::string mcastState;
+    ipp2::HRTimePoint sourceJoinStart;
+    unsigned mcastPacketLoss{};
 
     struct TrackStats
     {
-        std::string trackId;
         std::string mcGroupId;
 
         bool mcGroupJoined{};   // is related group joined?
@@ -80,11 +86,10 @@ class MabrReporter final
         unsigned repairs{};     // number of repaired files
         unsigned skips{};       // number of skipped files
     };
-    std::map<std::string, TrackStats> tracksStats;      // track prefix -> stats
-    std::string mcastState;
-    unsigned mcastPacketLoss{};
+    std::map<TrackId, TrackStats> tracksStats;
+
     bool sendFullReport{};      // full mcast state report shall be sent only when mcast is enabled
-    std::string mcastSessionId;
+
     std::mutex mutable reportMtx;
     ipp2::Timer reportTimer;
 };

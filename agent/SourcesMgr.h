@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -22,14 +22,9 @@
 #include "SourceMonitor.h"
 #include "Types.h"
 #include "ipp2/Lock.h"
+#include "ipp2/Logger.h"
 #include "ipp2/Properties.h"
 #include "ipp2/clients/IpAddress.h"
-
-namespace ipp {
-namespace logger {
-    class DebugCategory;
-} // namespace logger
-} // namespace ipp
 
 namespace mcast {
 
@@ -44,7 +39,7 @@ class SourceStateListener
 class SourcesMgr final : public SourceMonitorListener
 {
   public:
-    SourcesMgr(ipp::logger::DebugCategory& cat, SourceStateListener& _srcStateLstnr, std::string const& ctx);
+    SourcesMgr(ipp::logger::DebugCtx const& _dbgCtx, SourceStateListener& _srcStateLstnr);
     ~SourcesMgr();
 
     void updateSources(ipp2::Properties const& cfg, ipp2::McastAddresses const& sources);
@@ -52,19 +47,15 @@ class SourcesMgr final : public SourceMonitorListener
 
     ipp2::IpAddress getNextSource(ipp2::IpFamily ipFamily = ipp2::IpFamily::unspecified);
     void deactivateSource(ipp2::Properties const& cfg, ipp2::IpAddress const& src);
-    void reactivateSource(ipp2::IpAddress const& src);
+    void reactivateSources();
 
   private:
     void onSourceReactivated(ipp2::IpAddress const& src) override;
 
   private:
-    ipp::logger::DebugCategory& dbgCat;
+    ipp::logger::DebugCtx dbgCtx;
 
     SourceStateListener& srcStateLstnr;
-
-    // source mgr might be used in various scenarios (to manage playback source, control channel sources, ...),
-    //  context shall be used to distinguish logs from those scenarios
-    std::string const context;
 
     struct SourceData
     {

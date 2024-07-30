@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -23,18 +23,13 @@
 #include "MsyncParser.h"
 #include "RtpParser.h"
 #include "SocketSrc.h"
-#include "ipp2/api/McastTypes.h"
+#include "ipp2/Logger.h"
+#include "ipp2/api/mcast/Types.h"
 #include "ipp2/clients/IpAddress.h"
 #include "ipp2/CircularBuffer.h"
 #include <atomic>
 #include <memory>
 #include <thread>
-
-namespace ipp {
-namespace logger {
-    class DebugCategory;
-} // namespace logger
-} // namespace ipp
 
 namespace mcast {
 
@@ -45,20 +40,23 @@ class FileListener
 
     virtual void onFileStarted(FileWrapper const& file) = 0;
     virtual void onFileReceived(FileWrapperPtr file) = 0;
+    virtual void onFileInvalid() = 0;
 };
 
 class FileReceiver final
 {
   public:
-    FileReceiver(ipp::logger::DebugCategory& cat, FileListener& lstnr, ipp2::McastAddress const& mcGroup, TrackId const& track, std::string const& baseUrl);
+    FileReceiver(ipp::logger::DebugCtx const& _dbgCtx, FileListener& lstnr, ipp2::McastAddress const& mcGroup, TrackId const& track, std::string const& baseUrl);
     FileReceiver(FileReceiver const&) = delete;
     ~FileReceiver();
+
+    bool testAndClearMcastActive();
 
   private:
     void rcvLoop();
 
   private:
-    ipp::logger::DebugCategory& dbgCat;
+    ipp::logger::DebugCtx dbgCtx;
 
     RtpParser rtpParser;
     MsyncParser msyncParser;
@@ -72,6 +70,7 @@ class FileReceiver final
     std::string const fileBaseUrl;    // base url needed to assemble full path for received mcast files
 
     SocketSrc socket;
+    std::atomic_flag mcastActive{ATOMIC_FLAG_INIT};
 
     std::atomic_bool active{true};
     std::thread rcvThread;
@@ -79,6 +78,6 @@ class FileReceiver final
 
 
 using FileRcvUptr = std::unique_ptr<FileReceiver>;
-FileRcvUptr createFileReceiver(ipp::logger::DebugCategory& cat, FileListener& lstnr, bool ssmEnabled, ipp2::McastAddress const& mcGroup, TrackId const& track = {}, std::string const& baseUrl = {});
+FileRcvUptr createFileReceiver(ipp::logger::DebugCtx const& dbgCtx, FileListener& lstnr, bool ssmEnabled, ipp2::McastAddress const& mcGroup, TrackId const& track = {}, std::string const& baseUrl = {});
 
 } // namespace mcast

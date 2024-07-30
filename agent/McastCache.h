@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,9 +20,9 @@
 #pragma once
 
 #include "Types.h"
-#include "ipp2/api/McastTypes.h"
 #include "ipp2/CircularBuffer.h"
 #include "ipp2/Properties.h"
+#include "ipp2/api/mcast/Types.h"
 #include <condition_variable>
 #include <list>
 #include <mutex>
@@ -40,8 +40,9 @@ class McastCache final
     void addFileInProgress(TrackId const& trackId, std::string const& path);
     void skipFileInProgress(TrackId const& trackId, std::string const& path);
 
+    void clear(TrackId const& trackId);
     void write(TrackId const& trackId, FilePtr file);
-    bool read(std::string const& path, TrackId& trackId, DataBuffer& file);
+    bool read(TrackId const& trackId, std::string const& path, DataBuffer& file);
 
   private:
     struct CacheData;
@@ -59,15 +60,6 @@ class McastCache final
 
         std::list<std::string> filesInProgress;
         std::condition_variable filesInProgressCond;
-
-        // header file is received frequently, store it separately
-        FilePtr header;
-
-        // files prefix: part of file path common for all files in given mcast group
-        //  example:
-        //    file name:   /live/disk1/CI-LIVE-NPO1/_shared_213550/CI-NPO1-hvc1_5500000=10002-2405659952800000.mp4
-        //    prefix:      /live/disk1/CI-LIVE-NPO1/_shared_213550/CI-NPO1-hvc1_5500000=10002-
-        std::string filesPrefix;
 
         ipp2::CircularBuffer<FilePtr> files;
     };

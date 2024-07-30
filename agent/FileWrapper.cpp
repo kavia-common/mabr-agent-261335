@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,7 +18,6 @@
  */
 
 #include "FileWrapper.h"
-#include "ipp2/Logger.h"
 #include "ipp2/Utils.h"
 #include "ipp2/clients/Url.h"
 #include "ipp2/EnumSerializer.h"
@@ -27,8 +26,6 @@
 namespace mcast {
 
 namespace {
-DEFINE_DEFAULT_CAT("MABR.FLWRAP");
-
 // default size of a buffer used for receiving new file;
 //  default value is needed before file header (carrying precise file size) is received
 constexpr std::size_t initBufferSize = 1500 * 125;     // [bytes], 1500 is standard MTU value
@@ -40,8 +37,9 @@ FileChunk::FileChunk(unsigned int o, unsigned int s)
 {
 }
 
-FileWrapper::FileWrapper(unsigned int fId, McastGroupId const& group, TrackId const& track, std::string const& fBaseUrl)
-    : groupId{group}
+FileWrapper::FileWrapper(ipp::logger::DebugCtx const& _dbgCtx, unsigned int fId, McastGroupId const& group, TrackId const& track, std::string const& fBaseUrl)
+    : dbgCtx{_dbgCtx}
+    , groupId{group}
     , trackId{track}
     , id{fId}
     , path{fBaseUrl}
@@ -66,7 +64,7 @@ void FileWrapper::init(unsigned int fId, std::string const& fPath, unsigned int 
         file->path = path;
         file->data.resize(size);
 
-        log_debug("[" << groupId << "] file initialized: " << id << " -> " << fPath << ", size/chunks: " << size << "/" << noOfChunks << ", type: " << type << ", version: " << version);
+        log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "[" << groupId << "] file initialized: " << id << " -> " << fPath << ", size/chunks: " << size << "/" << noOfChunks << ", type: " << type << ", version: " << version);
     } else {
         // just do some sanity checks
         assert(size == fSize);
@@ -91,7 +89,7 @@ void FileWrapper::append(char const* buffer, std::size_t bufferSize, unsigned in
     if (isDuplicatedData) {
         // most probably unexpected duplicated packet has been received, which can happen for UDP
         //  see: https://wiki.wireshark.org/DuplicatePackets
-        log_warning("[" << groupId << "] duplicated packet detected: " << bufferSize << "@" << offset << ", current offset/bytes: " << dataOffset << " / " << rcvSize);
+        log_cat_warning(dbgCtx.cat, dbgCtx.ctx << "[" << groupId << "] duplicated packet detected: " << bufferSize << "@" << offset << ", current offset/bytes: " << dataOffset << " / " << rcvSize);
 
         // make additional check if current receiving state is consistent
         //  if there are no missing chunks at this point, received bytes count must be equal to current offset,

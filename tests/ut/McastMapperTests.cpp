@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@
 #include "gtest/gtest.h"
 #include "LiveCatalogParser.h"
 #include "McastMapper.h"
+#include "ipp2/McastProperties.h"
 
 namespace mcast {
 namespace ut {
@@ -51,26 +52,29 @@ TEST(LiveCatalogParser, OverlappingIps)
 
 TEST(McastMapper, BasicNoLayersMapping)
 {
+    ipp2::Properties cfg;
+    cfg.set(ipp2::McastProperty::mcast_video_streams_limit, 0);
+
     std::string const liveCat =
         "man1.mpd;mi=232.150.100.10&mp=5050&mii=1&mpi=0&st=dash&sri=0113-mABR&mia=232.150.100.13&mpa=5060&miia=1&mpia=0&ssu=us&ska=20&rto=60";
 
-    McastMapper mapper{liveCatalogParser::parse(liveCat)};
+    McastMapper mapper{cfg, liveCatalogParser::parse(liveCat)};
 
     SessionInfo sessInfo;
     sessInfo.manifestUrl = "http://nea-live/man1.mpd";
     sessInfo.channelId = "0113";
-    sessInfo.tracksInfo = {{
-        {{ipp2::StreamType::audio, 1, "mp4a_128000=20001"}},
-        {{ipp2::StreamType::audio, 1, "ac3_128000=20002"}},
-        {{ipp2::StreamType::video, 2, "hvc1_1400000=10000"}},
-        {{ipp2::StreamType::video, 2, "hvc1_3300000=10001"}},
-        {{ipp2::StreamType::video, 2, "hvc1_15000000=10002"}}
-    }};
+    sessInfo.tracks = {
+        {ipp2::StreamType::audio, 1, "mp4a_128000=20001", 128000},
+        {ipp2::StreamType::audio, 1, "ac3_128000=20002", 128000},
+        {ipp2::StreamType::video, 2, "hvc1_1400000=10000", 1400000},
+        {ipp2::StreamType::video, 2, "hvc1_3300000=10001", 3300000},
+        {ipp2::StreamType::video, 2, "hvc1_15000000=10002", 15000000}
+    };
 
     auto const tracks = mapper.getMapping(sessInfo);
     ASSERT_EQ(tracks.size(), 5);
 
-    std::vector<std::string> const expIps = {{"232.150.100.10", "232.150.100.11", "232.150.100.12", "232.150.100.13", "232.150.100.14"}};
+    std::vector<std::string> const expIps = {"232.150.100.10", "232.150.100.11", "232.150.100.12", "232.150.100.13", "232.150.100.14"};
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         ASSERT_EQ(tracks[i].mcGroups.at(ipp2::IpFamily::v4), ipp2::IpAddress{expIps[i]});
     }
@@ -78,25 +82,28 @@ TEST(McastMapper, BasicNoLayersMapping)
 
 TEST(McastMapper, BasicLayersMapping)
 {
+    ipp2::Properties cfg;
+    cfg.set(ipp2::McastProperty::mcast_video_streams_limit, 0);
+
     std::string const liveCat =
         "man1.mpd;mi=232.150.100.10&mp=5050&mii=1&mpi=0&st=dash&sri=0113-mABR&lsv=2+hvc1_1400000=10000;2+hvc1_3300000=10001;2+hvc1_15000000=10002&mia=232.150.100.13&mpa=5060&miia=1&mpia=0&ssu=us&ska=20&rto=60";
 
-    McastMapper mapper{liveCatalogParser::parse(liveCat)};
+    McastMapper mapper{cfg, liveCatalogParser::parse(liveCat)};
 
     SessionInfo sessInfo;
     sessInfo.manifestUrl = "http://nea-live/man1.mpd";
     sessInfo.channelId = "0113";
-    sessInfo.tracksInfo = {{
-        {{ipp2::StreamType::video, 2, "hvc1_1400000=10000"}},
-        {{ipp2::StreamType::video, 2, "hvc1_3300000=10001"}},
-        {{ipp2::StreamType::video, 2, "hvc1_15000000=10002"}},
-        {{ipp2::StreamType::audio, 1, "mp4a_128000=20001"}}
-    }};
+    sessInfo.tracks = {
+        {ipp2::StreamType::video, 2, "hvc1_1400000=10000", 1400000},
+        {ipp2::StreamType::video, 2, "hvc1_3300000=10001", 3300000},
+        {ipp2::StreamType::video, 2, "hvc1_15000000=10002", 15000000},
+        {ipp2::StreamType::audio, 1, "mp4a_128000=20001", 128000}
+    };
 
     auto const tracks = mapper.getMapping(sessInfo);
     ASSERT_EQ(tracks.size(), 4);
 
-    std::vector<std::string> const expIps = {{"232.150.100.10", "232.150.100.11", "232.150.100.12", "232.150.100.13"}};
+    std::vector<std::string> const expIps = {"232.150.100.10", "232.150.100.11", "232.150.100.12", "232.150.100.13"};
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         ASSERT_EQ(tracks[i].mcGroups.at(ipp2::IpFamily::v4), ipp2::IpAddress{expIps[i]});
     }
@@ -104,25 +111,28 @@ TEST(McastMapper, BasicLayersMapping)
 
 TEST(McastMapper, ReverseOrderMapping)
 {
+    ipp2::Properties cfg;
+    cfg.set(ipp2::McastProperty::mcast_video_streams_limit, 0);
+
     std::string const liveCat =
         "man1.mpd;mi=232.150.100.10&mp=5050&mii=1&mpi=0&st=dash&sri=0113-mABR&lsv=2+hvc1_1400000=10000;2+hvc1_3300000=10001;2+hvc1_15000000=10002&mia=232.150.100.13&mpa=5060&miia=1&mpia=0&ssu=us&ska=20&rto=60";
 
-    McastMapper mapper{liveCatalogParser::parse(liveCat)};
+    McastMapper mapper{cfg, liveCatalogParser::parse(liveCat)};
 
     SessionInfo sessInfo;
     sessInfo.manifestUrl = "http://nea-live/man1.mpd";
     sessInfo.channelId = "0113";
-    sessInfo.tracksInfo = {{
-        {{ipp2::StreamType::video, 2, "hvc1_15000000=10002"}},
-        {{ipp2::StreamType::video, 2, "hvc1_3300000=10001"}},
-        {{ipp2::StreamType::video, 2, "hvc1_1400000=10000"}},
-        {{ipp2::StreamType::audio, 1, "mp4a_128000=20001"}}
-    }};
+    sessInfo.tracks = {
+        {ipp2::StreamType::video, 2, "hvc1_15000000=10002", 15000000},
+        {ipp2::StreamType::video, 2, "hvc1_3300000=10001", 3300000},
+        {ipp2::StreamType::video, 2, "hvc1_1400000=10000", 1400000},
+        {ipp2::StreamType::audio, 1, "mp4a_128000=20001", 128000}
+    };
 
     auto const tracks = mapper.getMapping(sessInfo);
     ASSERT_EQ(tracks.size(), 4);
 
-    std::vector<std::string> const expIps = {{"232.150.100.12", "232.150.100.11", "232.150.100.10", "232.150.100.13"}};
+    std::vector<std::string> const expIps = {"232.150.100.12", "232.150.100.11", "232.150.100.10", "232.150.100.13"};
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         ASSERT_EQ(tracks[i].mcGroups.at(ipp2::IpFamily::v4), ipp2::IpAddress{expIps[i]});
     }
@@ -130,25 +140,28 @@ TEST(McastMapper, ReverseOrderMapping)
 
 TEST(McastMapper, NotAllTracksMapping)
 {
+    ipp2::Properties cfg;
+    cfg.set(ipp2::McastProperty::mcast_video_streams_limit, 0);
+
     std::string const liveCat =
         "man1.mpd;mi=232.150.100.10&mp=5050&mii=1&mpi=0&st=dash&sri=0113-mABR&mia=232.150.100.12&mpa=5060&miia=1&mpia=0&ssu=us&ska=20&rto=60";
 
-    McastMapper mapper{liveCatalogParser::parse(liveCat)};
+    McastMapper mapper{cfg, liveCatalogParser::parse(liveCat)};
 
     SessionInfo sessInfo;
     sessInfo.manifestUrl = "http://nea-live/man1.mpd";
     sessInfo.channelId = "0113";
-    sessInfo.tracksInfo = {{
-        {{ipp2::StreamType::video, 2, "hvc1_1400000=10000"}},
-        {{ipp2::StreamType::video, 2, "hvc1_3300000=10001"}},
-        {{ipp2::StreamType::video, 2, "hvc1_15000000=10002"}},
-        {{ipp2::StreamType::audio, 1, "mp4a_128000=20001"}}
-    }};
+    sessInfo.tracks = {
+        {ipp2::StreamType::video, 2, "hvc1_1400000=10000", 1400000},
+        {ipp2::StreamType::video, 2, "hvc1_3300000=10001", 3300000},
+        {ipp2::StreamType::video, 2, "hvc1_15000000=10002", 15000000},
+        {ipp2::StreamType::audio, 1, "mp4a_128000=20001", 128000}
+    };
 
     auto const tracks = mapper.getMapping(sessInfo);
     ASSERT_EQ(tracks.size(), 3);
 
-    std::vector<std::string> const expIps = {{"232.150.100.10", "232.150.100.11", "232.150.100.12"}};
+    std::vector<std::string> const expIps = {"232.150.100.10", "232.150.100.11", "232.150.100.12"};
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         ASSERT_EQ(tracks[i].mcGroups.at(ipp2::IpFamily::v4), ipp2::IpAddress{expIps[i]});
     }
@@ -158,25 +171,57 @@ TEST(McastMapper, NotAllTracksMapping)
 // @remarks Related ticket: ARRISAPOL-3205
 TEST(McastMapper, InvalidTrackIdMapping)
 {
+    ipp2::Properties cfg;
+    cfg.set(ipp2::McastProperty::mcast_video_streams_limit, 0);
+
     std::string const liveCat =
         "man1.mpd;mi=232.150.100.10&mp=5050&mii=1&mpi=0&st=dash&sri=0113-mABR&lsv=2+hvc1_1400000=xxx;2+hvc1_3300000=10001;2+hvc1_15000000=10002&mia=232.150.100.13&mpa=5060&miia=1&mpia=0&ssu=us&ska=20&rto=60";
 
-    McastMapper mapper{liveCatalogParser::parse(liveCat)};
+    McastMapper mapper{cfg, liveCatalogParser::parse(liveCat)};
 
     SessionInfo sessInfo;
     sessInfo.manifestUrl = "http://nea-live/man1.mpd";
     sessInfo.channelId = "0113";
-    sessInfo.tracksInfo = {{
-        {{ipp2::StreamType::video, 2, "hvc1_1400000=10000"}},
-        {{ipp2::StreamType::video, 2, "hvc1_3300000=10001"}},
-        {{ipp2::StreamType::video, 2, "hvc1_15000000=10002"}},
-        {{ipp2::StreamType::audio, 1, "mp4a_128000=20001"}}
-    }};
+    sessInfo.tracks = {
+        {ipp2::StreamType::video, 2, "hvc1_1400000=10000", 1400000},
+        {ipp2::StreamType::video, 2, "hvc1_3300000=10001", 3300000},
+        {ipp2::StreamType::video, 2, "hvc1_15000000=10002", 15000000},
+        {ipp2::StreamType::audio, 1, "mp4a_128000=20001", 128000}
+    };
 
     auto const tracks = mapper.getMapping(sessInfo);
     ASSERT_EQ(tracks.size(), 3);
 
-    std::vector<std::string> const expIps = {{"232.150.100.11", "232.150.100.12", "232.150.100.13"}};
+    std::vector<std::string> const expIps = {"232.150.100.11", "232.150.100.12", "232.150.100.13"};
+    for (std::size_t i = 0; i < tracks.size(); ++i) {
+        ASSERT_EQ(tracks[i].mcGroups.at(ipp2::IpFamily::v4), ipp2::IpAddress{expIps[i]});
+    }
+}
+
+TEST(McastMapper, MappingWithLimitedVideoStreams)
+{
+    ipp2::Properties cfg;
+    cfg.set(ipp2::McastProperty::mcast_video_streams_limit, 1);
+
+    std::string const liveCat =
+        "man1.mpd;mi=232.150.100.10&mp=5050&mii=1&mpi=0&st=dash&sri=0113-mABR&mia=232.150.100.13&mpa=5060&miia=1&mpia=0&ssu=us&ska=20&rto=60";
+
+    McastMapper mapper{cfg, liveCatalogParser::parse(liveCat)};
+
+    SessionInfo sessInfo;
+    sessInfo.manifestUrl = "http://nea-live/man1.mpd";
+    sessInfo.channelId = "0113";
+    sessInfo.tracks = {
+        {ipp2::StreamType::video, 2, "hvc1_1400000=10000", 1400000},
+        {ipp2::StreamType::video, 2, "hvc1_3300000=10001", 3300000},
+        {ipp2::StreamType::video, 2, "hvc1_15000000=10002", 15000000},
+        {ipp2::StreamType::audio, 1, "mp4a_128000=20001", 128000}
+    };
+
+    auto const tracks = mapper.getMapping(sessInfo);
+    ASSERT_EQ(tracks.size(), 2);
+
+    std::vector<std::string> const expIps = {"232.150.100.12", "232.150.100.13"};
     for (std::size_t i = 0; i < tracks.size(); ++i) {
         ASSERT_EQ(tracks[i].mcGroups.at(ipp2::IpFamily::v4), ipp2::IpAddress{expIps[i]});
     }

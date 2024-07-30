@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -37,8 +37,9 @@ File clone(File const& file)
 
 } // namespace
 
-McastStreamer::McastStreamer(ipp2::Properties const& cfg, PacketManglerConfig const& _manglerConfig)
-    : ctrlChannel{ipp2::StreamType::unknown, ipp2::IpAddress{cfg.get<std::string>(config::key::ctrlChannelIp), cfg.get<std::uint16_t>(config::key::ctrlChannelPort)}, PacketMangler{PacketManglerConfig{}}}
+McastStreamer::McastStreamer(ipp2::Properties const& _cfg, PacketManglerConfig const& _manglerConfig)
+    : cfg{_cfg}
+    , ctrlChannelStreamer{cfg, ipp2::StreamType::unknown, ipp2::IpAddress{cfg.get<std::string>(config::key::ctrlChannelIp), cfg.get<std::uint16_t>(config::key::ctrlChannelPort)}, PacketMangler{PacketManglerConfig{}}}
     , ctrlChannelTimer{[this](int){ sendCtrlChannelConfig(); }}
     , manglerConfig{_manglerConfig}
     , fileDownloader{cfg, *this}
@@ -47,11 +48,11 @@ McastStreamer::McastStreamer(ipp2::Properties const& cfg, PacketManglerConfig co
     streamersCfg[ipp2::StreamType::video] = ipp2::IpAddress{cfg.get<std::string>(config::key::videoIpBase, ""), cfg.get<std::uint16_t>(config::key::videoIpPort, 0)};
     streamersCfg[ipp2::StreamType::audio] = ipp2::IpAddress{cfg.get<std::string>(config::key::audioIpBase, ""), cfg.get<std::uint16_t>(config::key::audioIpPort, 0)};
 
-    ctrlChannelConfig.name = cfg.get<std::string>(config::key::ctrlChannelConfig);
+    ctrlChannelConfig.name = cfg.get<std::string>(config::key::liveCatalogFile);
     ctrlChannelConfig.data = ipp2::fs::read(config::cfgFilePath, ctrlChannelConfig.name);
     ctrlChannelConfig.type = FileType::config;
-    ctrlChannelConfig.version = cfg.get<std::uint32_t>(config::key::ctrlChannelConfigVersion);
-    ctrlChannelTimer.setInterval(std::chrono::milliseconds(cfg.get<std::size_t>(config::key::ctrlChannelIntervalMs)));
+    ctrlChannelConfig.version = cfg.get<std::uint32_t>(config::key::liveCatalogVersion);
+    ctrlChannelTimer.setInterval(std::chrono::milliseconds(cfg.get<std::size_t>(config::key::liveCatalogSendIntervalMs)));
 
     log_debug("Started with manifest " << cfg.get<std::string>(ipp2::PlaybackProperty::manifest_url));
 }
@@ -98,7 +99,7 @@ void McastStreamer::onHeader(File file)
             log_debug("Starting [" << file.representationId << "] multicast stream on group " << streamIp);
             streamerIt = streamers.emplace(std::piecewise_construct,
                 std::make_tuple(file.representationId),
-                std::make_tuple(stream, streamIp, PacketMangler{manglerConfig})).first;
+                std::make_tuple(cfg, stream, streamIp, PacketMangler{manglerConfig})).first;
             streamIp.incrementIp();
         }
         if (streamerIt != streamers.end()) {
@@ -109,7 +110,7 @@ void McastStreamer::onHeader(File file)
 
 void McastStreamer::sendCtrlChannelConfig()
 {
-    ctrlChannel.push(clone(ctrlChannelConfig));
+    ctrlChannelStreamer.push(clone(ctrlChannelConfig));
 }
 
 } // namespace streamer

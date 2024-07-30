@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -67,7 +67,7 @@ class PlaybackSession final : public McastSessionListener
 
     //
     // the method is thread-safe (which is crucial, since acquiring files is done from multiple http server worker-threads)
-    void getFile(std::string const& path, ipp2::HttpResponse& response);
+    void getFile(TrackId const& trackId, std::string const& path, ipp2::HttpResponse& response);
     //
 
   private:

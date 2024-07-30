@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,15 +21,10 @@
 
 #include "FileReceiver.h"
 #include "Types.h"
+#include "ipp2/Logger.h"
 #include "ipp2/Properties.h"
 #include "ipp2/Timer.h"
 #include "ipp2/clients/IpAddress.h"
-
-namespace ipp {
-namespace logger {
-    class DebugCategory;
-} // namespace logger
-} // namespace ipp
 
 namespace mcast {
 
@@ -44,22 +39,22 @@ class SourceMonitorListener
 class SourceMonitor final : public FileListener
 {
   public:
-    SourceMonitor(ipp::logger::DebugCategory& cat, ipp2::Properties const& cfg, ipp2::McastAddress const& ctrlGroup, SourceMonitorListener& listener, std::string const& ctx);
+    SourceMonitor(ipp::logger::DebugCtx const& _dbgCtx, ipp2::Properties const& cfg, ipp2::McastAddress const& ctrlGroup, SourceMonitorListener& listener);
     ~SourceMonitor();
 
   private:
     void onFileStarted(FileWrapper const&) override;
     void onFileReceived(FileWrapperPtr) override {};
+    void onFileInvalid() override {};
 
     void onTimeout(int timeoutId);
 
   private:
-    ipp::logger::DebugCategory& dbgCat;
+    ipp::logger::DebugCtx dbgCtx;
 
     SourceMonitorListener& lstnr;
 
     ipp2::Properties const config;
-    std::string const context;
 
     ipp2::McastAddress mcGroup;
     FileRcvUptr receiver;

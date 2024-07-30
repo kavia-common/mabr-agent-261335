@@ -2,7 +2,7 @@
 # If not stated otherwise in this file or this component's LICENSE file the
 # following copyright and licenses apply:
 #
-# Copyright 2018 Liberty Global B.V.
+# Copyright 2023 Liberty Global Service B.V.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -30,7 +30,7 @@ add_executable(${MABR_UNITTESTS}
 )
 
 enable_testing()
-add_test(NAME ${MABR_UNITTESTS} COMMAND ${MABR_UNITTESTS} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/testData)
+add_test(NAME ${MABR_UNITTESTS} COMMAND ${MABR_UNITTESTS})
 
 include_directories(${CMAKE_SOURCE_DIR}/agent)
 

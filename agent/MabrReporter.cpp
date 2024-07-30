@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,17 +18,14 @@
  */
 
 #include "MabrReporter.h"
-#include "ipp2/api/McastTypes.h"
-#include "ipp2/api/IpPlayerApi.h"
-#include "ipp2/Serializer.h"
-#include "ipp2/clients/WsClient.h"
 #include "ipp2/JsonHelper.h"
 #include "ipp2/Lock.h"
 #include "ipp2/Logger.h"
+#include "ipp2/Serializer.h"
 #include "ipp2/StringUtils.h"
-#include <algorithm>
+#include "ipp2/clients/WsClient.h"
+#include "ipp2/api/mcast/IppMcastApi.h"
 #include <cassert>
-#include <memory>
 
 namespace mcast {
 
@@ -62,9 +59,14 @@ void MabrReporter::clear()
     mcastSessionId.clear();
 }
 
-void MabrReporter::updateTracks(std::string const& sessionId, TracksInfo const& allTracks, McastTracks const& mcTracks)
+void MabrReporter::updateNetworkIface(std::string const& iface)
 {
-    // tracks info is availabe after playback session has already been created,
+    networkIface.store(iface);
+}
+
+void MabrReporter::updateTracks(std::string const& sessionId, Tracks const& allTracks, McastTracks const& mcTracks)
+{
+    // tracks info is available after playback session has already been created,
     //  so some entries in stats might already exist for already received player requests;
     //  update them with missing track info and add entries for not yet requested tracks
 
@@ -74,32 +76,31 @@ void MabrReporter::updateTracks(std::string const& sessionId, TracksInfo const& 
     } else {
         assert(mcastSessionId == sessionId);
     }
-    for (auto const& track : allTracks) {
-        auto& st = tracksStats[track.filesPrefix];
-        st.trackId = track.track.id;
-        st.mcGroupId = ipp2::to_string(ipp2::IpAddress{});
-    }
     for (auto const& track : mcTracks) {
         // single track could be related to both ipv4 and ipv6 groups - by default choose ipv6 one
         auto const prefIpFamily = (track.mcGroups.at(ipp2::IpFamily::v6).valid() ? ipp2::IpFamily::v6 : ipp2::IpFamily::v4);
-        auto const isTrackGroupAssigned = !tracksStats[track.filesPrefix].mcGroupId.empty();
-        if (prefIpFamily == ipp2::IpFamily::v6 || !isTrackGroupAssigned) {
-            tracksStats[track.filesPrefix].mcGroupId = ipp2::to_string(track.mcGroups.at(prefIpFamily));
+        tracksStats[track.track.id].mcGroupId = ipp2::to_string(track.mcGroups.at(prefIpFamily));
+    }
+    for (auto const& track : allTracks) {
+        auto& st = tracksStats[track.id];
+        if (st.mcGroupId.empty()) {
+            st.mcGroupId = ipp2::to_string(ipp2::IpAddress{});
         }
     }
 
     reportTimer.setInterval(mcastStateReportingInterval);
 }
 
-void MabrReporter::onFileRequested(std::string const& path, bool updateMcStats, bool hit)
+void MabrReporter::onFileRequested(TrackId const& trackId, bool mcastActive, bool hit)
 {
     ipp2::LockGuard lock{reportMtx};
-    auto& statsToUpdate = tracksStats[getFilesPrefix(path)];
+
+    // here it is intentional to insert empty stats for trackId if they don't yet exist;
+    //  this is to keep track of file requests received before mcast mapping is available
+    auto& statsToUpdate = tracksStats[trackId];
     ++statsToUpdate.all;
 
-    // 'updateMcStats' is expected to be set only if mcast is active and only for mcast-enabled tracks;
-    //  in other cases updating hit/miss stats shall be suspended
-    if (updateMcStats) {
+    if (mcastActive && !statsToUpdate.mcGroupId.empty()) {
         auto& statToIncrement = (hit ? statsToUpdate.hits : statsToUpdate.misses);
         ++statToIncrement;
     }
@@ -108,25 +109,19 @@ void MabrReporter::onFileRequested(std::string const& path, bool updateMcStats, 
 void MabrReporter::onFileRepairRequested(Track const& track)
 {
     ipp2::LockGuard lock{reportMtx};
-    auto statsToUpdateIt = std::find_if(tracksStats.begin(), tracksStats.end(), [&track](auto const& stats){ return stats.second.trackId == track.id; });
-    assert(statsToUpdateIt != tracksStats.end());
-    ++statsToUpdateIt->second.toRepair;
+    ++tracksStats.at(track.id).toRepair;
 }
 
 void MabrReporter::onFileRepaired(Track const& track)
 {
     ipp2::LockGuard lock{reportMtx};
-    auto statsToUpdateIt = std::find_if(tracksStats.begin(), tracksStats.end(), [&track](auto const& stats){ return stats.second.trackId == track.id; });
-    assert(statsToUpdateIt != tracksStats.end());
-    ++statsToUpdateIt->second.repairs;
+    ++tracksStats.at(track.id).repairs;
 }
 
 void MabrReporter::onFileSkipped(Track const& track)
 {
     ipp2::LockGuard lock{reportMtx};
-    auto statsToUpdateIt = std::find_if(tracksStats.begin(), tracksStats.end(), [&track](auto const& stats){ return stats.second.trackId == track.id; });
-    assert(statsToUpdateIt != tracksStats.end());
-    ++statsToUpdateIt->second.skips;
+    ++tracksStats.at(track.id).skips;
 }
 
 void MabrReporter::onPacketLossUpdated(unsigned loss)
@@ -140,22 +135,20 @@ void MabrReporter::onSessionRejected(std::string const& sessionId, McastLeaveRea
     ipp2::JsonHelper jsonHelper;
     jsonHelper.put("reason", ipp2::to_string(reason));
 
-    auto odhReport = McastOdhReport{ipp2::to_string(MabrReportEventType::mcastSessionRejected), ipp2::to_string(jsonHelper)};
-    auto const reportSerialized = ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport);
-    ippClient.send(reportSerialized);
+    auto const odhReport = McastOdhReport{networkIface.load(), ipp2::to_string(MabrReportEventType::mcastSessionRejected), ipp2::to_string(jsonHelper)};
+    ippClient.send(ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport));
 }
 
 void MabrReporter::onGroupJoin(std::string const& sessionId, Track const& track, ipp2::McastAddress const& mcGroup)
 {
     {
         ipp2::LockGuard lock{reportMtx};
-        auto trackIt = std::find_if(tracksStats.begin(), tracksStats.end(), [&track](auto const& stats){ return stats.second.trackId == track.id; });
-        assert(trackIt != tracksStats.end());
+        auto& trackStats = tracksStats.at(track.id);
         // update group id (important when both ipv4/ipv6 groups are assigned to given track)
-        trackIt->second.mcGroupId = ipp2::to_string(mcGroup.group);
-        trackIt->second.mcGroupJoined = true;
-        ++trackIt->second.joinsCnt;
-        trackIt->second.lastJoinStart = ipp2::timestamp_start(DEFAULT_CAT, {});
+        trackStats.mcGroupId = ipp2::to_string(mcGroup.group);
+        trackStats.mcGroupJoined = true;
+        ++trackStats.joinsCnt;
+        trackStats.lastJoinStart = ipp2::timeTrackerStart();
     }
 
     ipp2::JsonHelper jsonHelper;
@@ -163,9 +156,8 @@ void MabrReporter::onGroupJoin(std::string const& sessionId, Track const& track,
     jsonHelper.put("sourceIp", mcGroup.source.getIp());
     jsonHelper.put("component", ipp2::to_string(track.stream));
 
-    auto odhReport = McastOdhReport{ipp2::to_string(MabrReportEventType::groupJoin), ipp2::to_string(jsonHelper)};
-    auto const reportSerialized = ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport);
-    ippClient.send(reportSerialized);
+    auto const odhReport = McastOdhReport{networkIface.load(), ipp2::to_string(MabrReportEventType::groupJoin), ipp2::to_string(jsonHelper)};
+    ippClient.send(ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport));
 }
 
 void MabrReporter::onGroupLeave(std::string const& sessionId, Track const& track, ipp2::McastAddress const& mcGroup, McastLeaveReason leaveReason)
@@ -178,21 +170,19 @@ void MabrReporter::onGroupLeave(std::string const& sessionId, Track const& track
 
     {
         ipp2::LockGuard lock{reportMtx};
-        auto trackIt = std::find_if(tracksStats.begin(), tracksStats.end(), [&track](auto const& stats){ return stats.second.trackId == track.id; });
-        assert(trackIt != tracksStats.end());
-        trackIt->second.mcGroupJoined = false;
-        trackIt->second.lastJoinStart = ipp2::HRTimePoint{};
+        auto& trackStats = tracksStats.at(track.id);
+        trackStats.mcGroupJoined = false;
+        trackStats.lastJoinStart = {};
 
-        jsonHelper.put("hit", trackIt->second.hits);
-        jsonHelper.put("missed", trackIt->second.misses);
-        jsonHelper.put("toRepair", trackIt->second.toRepair);
-        jsonHelper.put("repaired", trackIt->second.repairs);
-        jsonHelper.put("skipped", trackIt->second.skips);
+        jsonHelper.put("hit", trackStats.hits);
+        jsonHelper.put("missed", trackStats.misses);
+        jsonHelper.put("toRepair", trackStats.toRepair);
+        jsonHelper.put("repaired", trackStats.repairs);
+        jsonHelper.put("skipped", trackStats.skips);
     }
 
-    auto odhReport = McastOdhReport{ipp2::to_string(MabrReportEventType::groupLeave), ipp2::to_string(jsonHelper)};
-    auto const reportSerialized = ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport);
-    ippClient.send(reportSerialized);
+    auto const odhReport = McastOdhReport{networkIface.load(), ipp2::to_string(MabrReportEventType::groupLeave), ipp2::to_string(jsonHelper)};
+    ippClient.send(ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport));
 }
 
 void MabrReporter::onMcastStateChanged(std::string const& sessionId, ipp2::IpAddress const& source, McastState mcState, McastLeaveReason reason)
@@ -213,6 +203,9 @@ void MabrReporter::onMcastStateChanged(std::string const& sessionId, ipp2::IpAdd
                 break;
             case McastLeaveReason::flooding:
                 mcastStateStr.append("flooding");
+                break;
+            case McastLeaveReason::invalidMcastData:
+                mcastStateStr.append("invalid data");
                 break;
             default:
                 // not expected
@@ -260,19 +253,19 @@ void MabrReporter::onMcastStateChanged(std::string const& sessionId, ipp2::IpAdd
 
 void MabrReporter::onSourceJoin(ipp2::IpAddress const& source)
 {
-    sourceJoinStart = ipp2::timestamp_start(DEFAULT_CAT, ipp2::to_string("Source join ",  source));
+    sourceJoinStart = ipp2::timeTrackerStart();
 }
 
 void MabrReporter::onSourceJoined(std::string const& sessionId, ipp2::IpAddress const& source)
 {
-    auto const sourceJoinDur = ipp2::timestamp_end(DEFAULT_CAT, ipp2::to_string("Source joined: ", source), sourceJoinStart);
+    auto const sourceJoinDur = ipp2::timeTrackerStop(sourceJoinStart);
+    log_debug("source " << source << " joining duration: " << sourceJoinDur.count() << "[ms]");
     ipp2::JsonHelper jsonHelper;
     jsonHelper.put("sourceIp", source.getIp());
     jsonHelper.put("duration", sourceJoinDur.count());
 
-    auto odhReport = McastOdhReport{ipp2::to_string(MabrReportEventType::mcastJoined), ipp2::to_string(jsonHelper)};
-    auto const reportSerialized = ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport);
-    ippClient.send(reportSerialized);
+    auto const odhReport = McastOdhReport{networkIface.load(), ipp2::to_string(MabrReportEventType::mcastJoined), ipp2::to_string(jsonHelper)};
+    ippClient.send(ipp2::serializer::serialize(ipp2::api::mcast::McastEvent::odh_report, sessionId, odhReport));
 }
 
 void MabrReporter::reportMcastState(bool logAllTracks) const
@@ -287,16 +280,16 @@ void MabrReporter::reportMcastState(bool logAllTracks) const
         ipp2::LockGuard lock{reportMtx};
 
         mcastStateReport.append(mcastState);
-        if (sendFullReport && !tracksStats.empty() && !tracksStats.begin()->second.trackId.empty()) {
+        if (sendFullReport && !tracksStats.empty() && !tracksStats.begin()->second.mcGroupId.empty()) {
             mcastStateReport.append(ipp2::to_string("\n", packetLossHeader, mcastPacketLoss, "[%]\n", tracksStateHeader));
 
             for (auto const& stats : tracksStats) {
                 auto const& st = stats.second;
                 auto lastJoinDur = std::chrono::seconds::zero();
                 if (st.mcGroupJoined) {
-                    lastJoinDur = std::chrono::duration_cast<std::chrono::seconds>(ipp2::timestamp_end(DEFAULT_CAT, {}, st.lastJoinStart, false));
+                    lastJoinDur = ipp2::timeTrackerStop<std::chrono::seconds>(st.lastJoinStart);
                 }
-                auto trackStr = ipp2::to_string("\n", (st.mcGroupJoined ? "  * " : "    "), st.trackId, ": ", st.mcGroupId, ", ", st.joinsCnt, ", ", lastJoinDur.count(), "[s], ",
+                auto trackStr = ipp2::to_string("\n", (st.mcGroupJoined ? "  * " : "    "), stats.first, ": ", st.mcGroupId, ", ", st.joinsCnt, ", ", lastJoinDur.count(), "[s], ",
                     "stats: ", st.all, "/", st.hits, "/", st.misses, ", ", st.toRepair, "/", st.repairs, "/", st.skips);
                 if (logAllTracks || st.mcGroupJoined) {
                     tracksStatelogStr.append(trackStr);

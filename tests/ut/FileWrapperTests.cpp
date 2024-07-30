@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@
 
 #include "gtest/gtest.h"
 #include "FileWrapper.h"
+#include "ipp2/Logger.h"
 
 namespace mcast {
 
@@ -29,12 +30,17 @@ bool operator==(FileChunk const& f1, FileChunk const& f2)
 
 namespace ut {
 
+namespace {
+DEFINE_DEFAULT_CAT("MABR.TEST.FILEWR");
+} // namespace
+
+
 TEST(FileWrapper, AppendReorderedPackets)
 {
     using MissingChunks = std::list<FileChunk>;
     std::string testData{"aabbccddee"};
 
-    FileWrapper file{1, "mcastGroupIp", {}, {}};
+    FileWrapper file{ipp::logger::DebugCtx{defaultCat, ""}, 1, "mcastGroupIp", {}, {}};
     file.init(1, "path", 100, 10, FileType::segment, {});
     file.append(testData.data(), testData.size(), 0);
     ASSERT_EQ(file.getMissingChunks(), (MissingChunks{}));
@@ -64,7 +70,7 @@ TEST(FileWrapper, AppendDelayedAndDuplicatedPackets)
     using MissingChunks = std::list<FileChunk>;
     std::string testData{"aabbccddee"};
 
-    FileWrapper file{1, "mcastGroupIp", {}, {}};
+    FileWrapper file{ipp::logger::DebugCtx{defaultCat, ""}, 1, "mcastGroupIp", {}, {}};
     file.init(1, "path", 100, 10, FileType::segment, {});
     file.append(testData.data(), testData.size(), 0);
     ASSERT_EQ(file.getMissingChunks(), (MissingChunks{}));

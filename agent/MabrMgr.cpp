@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,14 +18,14 @@
  */
 
 #include "MabrMgr.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/PlaybackProperties.h"
 #include "ipp2/Serializer.h"
-#include "ipp2/clients/ClientsDefaultCfg.h"
 #include "ipp2/servers/HttpServer.h"
-#include "ipp2/api/IpPlayerApi.h"
-#include "ipp2/api/IpPlayerDefaultCfg.h"
+#include "ipp2/cfg/IppDefaultCfg.h"
+#include "ipp2/api/IppEndpoints.h"
+#include "ipp2/api/mcast/IppMcastApi.h"
 #include <cassert>
 
 namespace mcast {
@@ -35,15 +35,12 @@ DEFINE_DEFAULT_CAT("MABR.MANAGR");
 }
 
 MabrMgr::MabrMgr()
-    : tp{DEFAULT_CAT, {ipp2::defcfg::callTimeout}}
-    , srcMgr{DEFAULT_CAT, *this, "playback"}
-    , ippClient{DEFAULT_CAT, *this, ipp2::WsClientCfg{ipp2::servers::ippws + ipp2::endpoints::mcast, "mabr-ipp", ipp2::clients::cfg::dataAcqTimeout}}
+    : tp{ipp::logger::DebugCtx{DEFAULT_CAT, "mabrmgr"}, {ipp2::cfg::callTimeout}}
+    , srcMgr{ipp::logger::DebugCtx{DEFAULT_CAT, "mcsesssrc"}, *this}
+    , ippClient{DEFAULT_CAT, *this, ipp2::WsClientCfg{ipp2::Url({ipp2::cfg::ippUrl, ipp2::endpoints::mcast}).getUrl(), "mabr-ipp", ipp2::cfg::dataAcqTimeout}}
     , ippClientProxy{ippClient}
     , mabrReporter{ippClientProxy}
 {
-    // default mcast state, until proper configuration is received
-    cfg.set(MabrProperty::mcast_enabled, false);
-
     ippClient.start();
 }
 
@@ -66,11 +63,7 @@ void MabrMgr::onWsMsg(std::string const& msg)
         auto const cmd = ipp2::serializer::deserialize<ipp2::api::mcast::PlayerEvent>(in);
         auto const sessionId = ipp2::serializer::deserialize<std::string>(in);
         switch (cmd) {
-            case ipp2::api::mcast::PlayerEvent::power_state_changed:
-                currPwrState = ipp2::serializer::deserialize<ipp2::PowerStateHelper::PowerState>(in);
-                updateCfg();
-                break;
-            case ipp2::api::mcast::PlayerEvent::mabr_config:
+            case ipp2::api::mcast::PlayerEvent::mcast_config:
                 updateCfg(ipp2::serializer::deserialize<ipp2::Properties::Map>(in));
                 doStart();
                 break;
@@ -78,15 +71,15 @@ void MabrMgr::onWsMsg(std::string const& msg)
                 auto baseSessCfg = ipp2::serializer::deserialize<SessionCfg>(in);
                 auto sessCfg = cfg;
                 sessCfg.set(ipp2::PlaybackProperty::playback_session_id, sessionId);
-                sessCfg.set(MabrProperty::ucast_source, baseSessCfg.ucSource);
-                sessCfg.set(MabrProperty::dump_dir, baseSessCfg.dumpDir);
+                sessCfg.set(ipp2::McastProperty::ucast_source, baseSessCfg.ucSource);
+                sessCfg.set(ipp2::McastProperty::dump_dir, baseSessCfg.dumpDir);
                 mabrReporter.clear();
                 mabrAgent.start(sessCfg, srcMgr, *this, mabrReporter);
                 if (!mcastEnabled) {
                     auto const reason = (floodingRiskDetected ? McastLeaveReason::flooding : McastLeaveReason::mcastDisabled);
                     mabrAgent.disableMcast(reason);
                     if (floodingRiskDetected) {
-                        mabrReporter.onSessionRejected(ipp2::getSessionId(sessCfg), reason);
+                        mabrReporter.onSessionRejected(sessionId, reason);
                     }
                 }
                 break;
@@ -122,6 +115,12 @@ void MabrMgr::onWsMsg(std::string const& msg)
                 log_debug("network flooding risk updated: " << floodingRiskDetected);
                 updateCfg();
                 break;
+            case ipp2::api::mcast::PlayerEvent::network_iface: {
+                auto const netIface = ipp2::serializer::deserialize<std::string>(in);
+                mabrReporter.updateNetworkIface(netIface);
+                log_debug("network interface updated: " << netIface);
+                break;
+            }
         }
     }, "handle player msg");
 }
@@ -145,12 +144,12 @@ void MabrMgr::onMappingUpdated()
 
 void MabrMgr::onSourceReactivated(ipp2::IpAddress const& source)
 {
-    tp.addTaskAsync([this, source](){
-        srcMgr.reactivateSource(source);
+    tp.addTaskAsync([this](){
+        srcMgr.reactivateSources();
         if (sessInfoCache.playbackInLiveWindow) {
             mabrAgent.reactivateMcast(sessInfoCache.sessId);
         }
-    }, "source reactivated");
+    }, ipp2::to_string("source ", source, " reactivated"));
 }
 
 void MabrMgr::doStart()
@@ -159,19 +158,33 @@ void MabrMgr::doStart()
         // HTTP server shall be active regardless if agent is active or not;
         //  agent can be disabled at any time (via CPE config, on flooding, etc); disabled agent
         //  should still be able to handle incoming mcast requests, otherwise playback session would fail
-        httpSrv = std::make_unique<ipp2::HttpServer>(cfg.get<unsigned short>(MabrProperty::agent_location_port), mabrAgent);
+        httpSrv = std::make_unique<ipp2::HttpServer>(cfg.get<unsigned short>(ipp2::McastProperty::agent_location_port), mabrAgent);
         httpSrv->start();
     }
 };
 
+void MabrMgr::doStop()
+{
+    ippClient.stop();
+
+    mabrAgent.stop();
+
+    // make sure that no callback from src mgr is called from now on
+    srcMgr.clearSources();
+
+    if (httpSrv) {
+        httpSrv->stop();
+    }
+}
+
 void MabrMgr::doSetupMcastSession()
 {
-    if (!sessInfoCache.sessId.empty() && mapper && mapper->mappingAvailable()) {
+    if (sessInfoCache.sessInfo.valid() && mapper && mapper->mappingAvailable()) {
         McastSessionInfo mcSessInfo;
         mcSessInfo.mcTracks = mapper->getMapping(sessInfoCache.sessInfo);
         mcSessInfo.filesBaseUrl = sessInfoCache.sessInfo.filesBaseUrl;
 
-        mabrReporter.updateTracks(sessInfoCache.sessId, sessInfoCache.sessInfo.tracksInfo, mcSessInfo.mcTracks);
+        mabrReporter.updateTracks(sessInfoCache.sessId, sessInfoCache.sessInfo.tracks, mcSessInfo.mcTracks);
 
         if (!mcSessInfo.mcTracks.empty()) {
             auto const srcCtrlGroupV4 = mapper->getAnyGroup(ipp2::IpFamily::v4);
@@ -195,24 +208,10 @@ void MabrMgr::doSetupMcastSession()
     }
 }
 
-void MabrMgr::doStop()
-{
-    ippClient.stop();
-
-    mabrAgent.stop();
-
-    // make sure that no callback from src mgr is called from now on
-    srcMgr.clearSources();
-
-    if (httpSrv) {
-        httpSrv->stop();
-    }
-}
-
-void MabrMgr::doOnConfigUpdate(bool ctrlChannelsUpdated, bool preferredIpFamilyUpdated)
+void MabrMgr::doOnConfigUpdate()
 {
     auto const wasMcastEnabled = mcastEnabled;
-    mcastEnabled = cfg.get<bool>(MabrProperty::mcast_enabled) && currPwrState == ipp2::PowerStateHelper::PowerState::operational;
+    mcastEnabled = cfg.get<bool>(ipp2::McastProperty::mcast_enabled) && !floodingRiskDetected;
 
     auto const mcastStateChanged = (wasMcastEnabled != mcastEnabled);
     if (mcastStateChanged) {
@@ -225,12 +224,10 @@ void MabrMgr::doOnConfigUpdate(bool ctrlChannelsUpdated, bool preferredIpFamilyU
             srcMgr.clearSources();
         }
     } else if (mcastEnabled) {
-        if (ctrlChannelsUpdated || preferredIpFamilyUpdated) {
-            log_debug("restarting mapper on " << (ctrlChannelsUpdated ? "control channels" : "preferred IP mode") << " update");
-            // don't use old mapping anymore, restart mapper with updated control channels
-            mapper.reset();     // make sure that old mapper is removed and related groups are left before creating new one
-            mapper = std::make_unique<McastMapper>(cfg, *this);
-        }
+        log_debug("restarting mapper on config update");
+        // don't use old mapping anymore, restart mapper with updated config
+        mapper.reset();     // make sure that old mapper is removed and related groups are left before creating new one
+        mapper = std::make_unique<McastMapper>(cfg, *this);
     }
 }
 
@@ -239,28 +236,19 @@ void MabrMgr::updateCfg(ipp2::Properties::Map const& newCfg)
     ipp2::Properties updatedCfg;
     updatedCfg.insertOrAssign(newCfg);
 
-    // check what changed
-    auto const ctrlChannelsUpdated = !updatedCfg.empty()
-        && cfg.get<std::string>(MabrProperty::ctrl_channels, "") != updatedCfg.get<std::string>(MabrProperty::ctrl_channels);
-    auto const ipFamilyUpdated = !updatedCfg.empty()
-        && cfg.get<ipp2::IpFamily>(MabrProperty::preferred_ip_family, ipp2::IpFamily::unspecified) != updatedCfg.get<ipp2::IpFamily>(MabrProperty::preferred_ip_family);
-
     // update config
     if (!updatedCfg.empty()) {
         cfg = updatedCfg;
     }
 
-    if(floodingRiskDetected) {
-        cfg.set(MabrProperty::mcast_enabled, false);
+    if (!cfg.empty()) {
+        // default config, not available via CPE config
+        cfg.set(ipp2::McastProperty::packets_monitor_timeout, 1500);
+        cfg.set(ipp2::McastProperty::permanent_fallback_window_size, 10);
+        cfg.set(ipp2::McastProperty::packet_loss_min_file_size, 4*1024);   // 4 KB
+
+        doOnConfigUpdate();
     }
-
-    // default config: packet loss monitoring
-    cfg.set(MabrProperty::permanent_fallback_window_size, 10);
-    cfg.set(MabrProperty::packet_loss_min_file_size, 4*1024);   // 4 KB
-
-
-    // notify potential config update
-    doOnConfigUpdate(ctrlChannelsUpdated, ipFamilyUpdated);
 }
 
 void MabrMgr::SessionInfoCache::clear()

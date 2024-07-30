@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,17 +29,23 @@ namespace streamer {
 class MsyncWriter final
 {
   public:
-    MsyncWriter();
+    MsyncWriter(unsigned int _msyncVersion);
     void setFile(File const& file);
     void writeInfoHeader(Packet& packet);
     void writeChunkHeader(size_t position, Packet& packet);
 
   private:
+    void writeInfoSubHeaderV2(Packet& packet);
+    void writeInfoSubHeaderV3(Packet& packet);
+
+  private:
     constexpr static auto PATH_SIZE{300u};
 
+    unsigned int const msyncVersion;
     std::uint16_t sequence;
     std::array<char, PATH_SIZE> path;
-    unsigned int size{};
+    unsigned int pathSize{};
+    unsigned int fileSize{};
     unsigned int numberOfChunks{};
     unsigned int crc{};
     unsigned int fileType{};

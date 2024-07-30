@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,14 +20,9 @@
 #pragma once
 
 #include "Types.h"
+#include "ipp2/Logger.h"
 #include "ipp2/clients/IpAddress.h"
 #include <string>
-
-namespace ipp {
-namespace logger {
-    class DebugCategory;
-} // namespace logger
-} // namespace ipp
 
 namespace mcast {
 
@@ -35,7 +30,7 @@ class ISocketSrc;
 class SocketSrc final
 {
   public:
-    SocketSrc(ipp::logger::DebugCategory& cat, ipp2::McastAddress const& _mcGroup);
+    SocketSrc(ipp::logger::DebugCtx const& _dbgCtx, ipp2::McastAddress const& _mcGroup);
     ~SocketSrc();
 
     DataBuffer recv();
@@ -44,7 +39,7 @@ class SocketSrc final
     void shutdown();
 
   private:
-    ipp::logger::DebugCategory& dbgCat;
+    ipp::logger::DebugCtx dbgCtx;
 
     ipp2::McastAddress mcGroup;
 

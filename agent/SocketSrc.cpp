@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,7 +18,6 @@
  */
 
 #include "SocketSrc.h"
-#include "ipp2/Logger.h"
 #include "ipp2/StringUtils.h"
 #include <cstring>
 #include <netinet/in.h>
@@ -111,8 +110,8 @@ class SocketSrcNoSsm final : public ISocketSrc
     group_req mcgroup;
 };
 
-SocketSrc::SocketSrc(ipp::logger::DebugCategory& cat, ipp2::McastAddress const& _mcGroup)
-    : dbgCat{cat}
+SocketSrc::SocketSrc(ipp::logger::DebugCtx const& _dbgCtx, ipp2::McastAddress const& _mcGroup)
+    : dbgCtx{_dbgCtx}
     , mcGroup{_mcGroup}
 {
     if (mcGroup.source.valid()) {
@@ -121,7 +120,7 @@ SocketSrc::SocketSrc(ipp::logger::DebugCategory& cat, ipp2::McastAddress const& 
         sockSrc = std::make_unique<SocketSrcNoSsm>(mcGroup.group);
     }
 
-    log_cat_debug(dbgCat, "joining group: " << mcGroup);
+    log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "joining group: " << mcGroup);
 
     if((hdl = socket(sockSrc->getIpFamily(), SOCK_DGRAM, IPPROTO_UDP)) < 0) {
         throw std::runtime_error{ipp2::to_string("socket creating failed: ", std::strerror(errno))};
@@ -167,11 +166,11 @@ DataBuffer SocketSrc::recv()
 
 void SocketSrc::shutdown()
 {
-    log_cat_debug(dbgCat, "leaving group: " << mcGroup);
+    log_cat_debug(dbgCtx.cat, dbgCtx.ctx << "leaving group: " << mcGroup);
 
     // leave multicast group
     if (!sockSrc->leave(hdl)) {
-        log_cat_error(dbgCat, "multicast leave failed: " << std::strerror(errno));
+        log_cat_error(dbgCtx.cat, dbgCtx.ctx << "multicast leave failed: " << std::strerror(errno));
     }
 
     // stop waiting for data
@@ -180,7 +179,7 @@ void SocketSrc::shutdown()
     //          although solution based on pselect could be more proper here (to investigate)
     auto const ret = ::shutdown(hdl, SHUT_RDWR);
     if (ret < 0 && errno != ENOTCONN) {
-        log_cat_error(dbgCat, "socket shutdown failed: " << std::strerror(errno));
+        log_cat_error(dbgCtx.cat, dbgCtx.ctx << "socket shutdown failed: " << std::strerror(errno));
     }
 }
 

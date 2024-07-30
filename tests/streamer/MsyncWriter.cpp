@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,7 @@
 #include "MsyncWriter.h"
 #include "Config.h"
 #include "ipp2/Utils.h"
+#include <cassert>
 #include <random>
 #include <zlib.h>
 
@@ -28,25 +29,48 @@ namespace streamer {
 
 namespace {
 
-constexpr std::uint16_t SEQ_NEXT_SEGMENT_MASK{0xFF00};
-constexpr std::uint16_t SEQ_NEXT_SEGMENT_OFFSET{0x1000};
-constexpr unsigned int MSYNC_VERSION{1};
-constexpr unsigned int MSYNC_TYPE_INFO_INITIAL{1};
-constexpr unsigned int MSYNC_TYPE_INFO_REDUNDANT{2};
-constexpr unsigned int MSYNC_TYPE_DATA{3};
-constexpr unsigned int FILE_TYPE_MANIFEST{1};
-constexpr unsigned int FILE_TYPE_MP4{4};
-constexpr unsigned int FILE_TYPE_CONFIG{5};
-constexpr size_t VERSION_SIZE{1};
-constexpr size_t TYPE_SIZE{1};
-constexpr size_t SEQUENCE_SIZE{2};
-constexpr size_t FILE_SIZE_SIZE{4};
-constexpr size_t NUMBER_OF_CHUNKS_SIZE{4};
-constexpr size_t FILE_CRC_SIZE{4};
-constexpr size_t FILE_TYPE_SIZE{1};
-constexpr size_t UNUSED_FILE_INFO_SIZE{3};
-constexpr size_t MEDIA_SEQUENCE_SIZE{4};
-constexpr size_t CHUNK_OFFSET_SIZE{4};
+std::uint16_t const sequenceNextSegmentMask = 0xFF00;
+std::uint16_t const sequenceNextSegmentOffset = 0x1000;
+
+namespace msync {
+    unsigned int const v2 = 1;
+    unsigned int const v3 = 3;
+
+    namespace packetType {
+        unsigned int const infoInit = 1;
+        unsigned int const infoRedundant = 2;
+        unsigned int const data = 3;
+    };
+
+    namespace fileType {
+        unsigned int const manifest = 1;
+        unsigned int const config = 5;
+        namespace v2 {
+            unsigned int const mp4 = 4;
+        } // namespace v2
+        namespace v3 {
+            unsigned int const mp4 = 3;
+        } // namespace v3
+    } // namespace fileType
+
+    namespace size {
+        std::size_t const version = 1;
+        std::size_t const type = 1;
+        std::size_t const sequence = 2;
+        std::size_t const fileSize = 4;
+        std::size_t const noOfChunks = 4;
+        std::size_t const crc = 4;
+        std::size_t const fileType = 1;
+        std::size_t const mediaSequence = 4;
+        std::size_t const chunkOffset = 4;
+        std::size_t const reserved = 1;
+
+        namespace v3 {
+            std::size_t const filePathSize = 2;
+        } // namespace v3
+    } // namespace size
+} // namespace msync
+
 
 std::uint16_t random()
 {
@@ -56,8 +80,9 @@ std::uint16_t random()
 
 } // namespace
 
-MsyncWriter::MsyncWriter()
-    : sequence(random())
+MsyncWriter::MsyncWriter(unsigned int _msyncVersion)
+    : msyncVersion{_msyncVersion}
+    , sequence(random())
 {
 }
 
@@ -70,20 +95,20 @@ void MsyncWriter::setFile(File const& file)
     switch (file.type) {
         case FileType::header:
             ++sequence;
-            fileType = FILE_TYPE_MP4;
+            fileType = (msyncVersion == msync::v3 ? msync::fileType::v3::mp4 : msync::fileType::v2::mp4);
             break;
         case FileType::manifest:
             ++sequence;
-            fileType = FILE_TYPE_MANIFEST;
+            fileType = msync::fileType::manifest;
             break;
         case FileType::segment:
-            sequence &= SEQ_NEXT_SEGMENT_MASK;
-            sequence += SEQ_NEXT_SEGMENT_OFFSET;
-            fileType = FILE_TYPE_MP4;
+            sequence &= sequenceNextSegmentMask;
+            sequence += sequenceNextSegmentOffset;
+            fileType = (msyncVersion == msync::v3 ? msync::fileType::v3::mp4 : msync::fileType::v2::mp4);
             break;
         case FileType::config:
             ++sequence;
-            fileType = FILE_TYPE_CONFIG;
+            fileType = msync::fileType::config;
             mediaSequence = file.version;
             break;
         default:
@@ -92,37 +117,64 @@ void MsyncWriter::setFile(File const& file)
 
     path.fill(0);
     ipp2::copy(path.data(), file.name.data(), file.name.size());
-    size = file.data.size();
-    numberOfChunks = size / config::chunkSize + (size % config::chunkSize != 0);
+    pathSize = file.name.size();
+    fileSize = file.data.size();
+    numberOfChunks = fileSize / config::chunkSize + (fileSize % config::chunkSize != 0);
     crc = crc32(0u, reinterpret_cast<unsigned char const*>(file.data.data()), file.data.size());
     initialInfoSent = false;
 }
 
 void MsyncWriter::writeInfoHeader(Packet& packet)
 {
-    packet.append(MSYNC_VERSION, VERSION_SIZE);
+    packet.append(msyncVersion, msync::size::version);
     if (!initialInfoSent) {
-        packet.append(MSYNC_TYPE_INFO_INITIAL, TYPE_SIZE);
+        packet.append(msync::packetType::infoInit, msync::size::type);
         initialInfoSent = true;
     } else {
-        packet.append(MSYNC_TYPE_INFO_REDUNDANT, TYPE_SIZE);
+        packet.append(msync::packetType::infoRedundant, msync::size::type);
     }
-    packet.append(sequence, SEQUENCE_SIZE);
-    packet.append(path.data(), path.size());
-    packet.append(size, FILE_SIZE_SIZE);
-    packet.append(numberOfChunks, NUMBER_OF_CHUNKS_SIZE);
-    packet.append(crc, FILE_CRC_SIZE);
-    packet.append(fileType, FILE_TYPE_SIZE);
-    packet.append(0u, UNUSED_FILE_INFO_SIZE); // |playlist index|0|0|
-    packet.append(mediaSequence, MEDIA_SEQUENCE_SIZE);   // TODO media sequence
+    packet.append(sequence, msync::size::sequence);
+
+    if (msyncVersion == msync::v2) {
+        writeInfoSubHeaderV2(packet);
+    } else if (msyncVersion == msync::v3) {
+        writeInfoSubHeaderV3(packet);
+    } else {
+        assert(false && "unknown msync version");
+    }
 }
 
 void MsyncWriter::writeChunkHeader(size_t position, Packet& packet)
 {
-    packet.append(MSYNC_VERSION, VERSION_SIZE);
-    packet.append(MSYNC_TYPE_DATA, TYPE_SIZE);
-    packet.append(sequence, SEQUENCE_SIZE);
-    packet.append(position, CHUNK_OFFSET_SIZE);
+    packet.append(msyncVersion, msync::size::version);
+    packet.append(msync::packetType::data, msync::size::type);
+    packet.append(sequence, msync::size::sequence);
+    packet.append(position, msync::size::chunkOffset);
+}
+
+void MsyncWriter::writeInfoSubHeaderV2(Packet& packet)
+{
+    packet.append(path.data(), path.size());
+    packet.append(fileSize, msync::size::fileSize);
+    packet.append(numberOfChunks, msync::size::noOfChunks);
+    packet.append(crc, msync::size::crc);
+    packet.append(fileType, msync::size::fileType);
+    packet.append(0u, msync::size::reserved);       // playlist index - not used
+    packet.append(0u, msync::size::reserved);
+    packet.append(0u, msync::size::reserved);
+    packet.append(mediaSequence, msync::size::mediaSequence);
+}
+
+void MsyncWriter::writeInfoSubHeaderV3(Packet& packet)
+{
+    packet.append(fileSize, msync::size::fileSize);
+    packet.append(numberOfChunks, msync::size::noOfChunks);
+    packet.append(crc, msync::size::crc);
+    packet.append(fileType, msync::size::fileType);
+    packet.append(0u, msync::size::reserved);
+    packet.append(pathSize, msync::size::v3::filePathSize);
+    packet.append(mediaSequence, msync::size::mediaSequence);
+    packet.append(path.data(), pathSize);
 }
 
 } // namespace streamer

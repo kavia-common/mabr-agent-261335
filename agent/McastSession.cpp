@@ -2,7 +2,7 @@
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
- * Copyright 2018 Liberty Global B.V.
+ * Copyright 2023 Liberty Global Service B.V.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,12 +21,12 @@
 #include "McastCache.h"
 #include "McastSession.h"
 #include "SourcesMgr.h"
-#include "mabr/api/MabrProperties.h"
 #include "ipp2/EnumSerializer.h"
 #include "ipp2/Logger.h"
+#include "ipp2/McastProperties.h"
 #include "ipp2/PlaybackProperties.h"
 #include "ipp2/Utils.h"
-#include "ipp2/api/IpPlayerDefaultCfg.h"
+#include "ipp2/cfg/IppDefaultCfg.h"
 #include <algorithm>
 #include <cassert>
 #include <numeric>
@@ -39,10 +39,11 @@ DEFINE_DEFAULT_CAT("MABR.MCSESS");
 enum TimeoutId
 {
     timeout_join,
+    timeout_joined,
     timeout_monitor,
 };
 
-auto const static stateChanges = ipp2::EnumSerializer<McastSessionListener::StateChange>({
+auto const stateChanges = ipp2::EnumSerializer<McastSessionListener::StateChange>({
     {"session stopped", McastSessionListener::StateChange::session_stopped},
     {"source activated", McastSessionListener::StateChange::source_activated},
     {"source deactivated", McastSessionListener::StateChange::source_deactivated},
@@ -53,6 +54,22 @@ bool shouldCacheFile(FileWrapper const& file)
 {
     // manifest files received over multicast shall not be cached
     return file.getType() == FileType::segment;
+}
+
+McastState stopReasonToMcastState(McastLeaveReason leaveReason)
+{
+    auto ret = McastState::pending;
+    switch (leaveReason) {
+        case McastLeaveReason::mcastDisabled:
+        case McastLeaveReason::packetLoss:
+        case McastLeaveReason::flooding:
+        case McastLeaveReason::invalidMcastData:
+            ret = McastState::disabled;
+            break;
+        default:
+            break;
+    }
+    return ret;
 }
 
 }
@@ -67,15 +84,15 @@ McastSession::McastSession(ipp2::Properties const& cfg, SourcesMgr& sourcesMgr, 
     : mcSessLstnr{mcLstnr}
     , reporter{rptr}
     , config{cfg}
-    , tp{DEFAULT_CAT, {ipp2::defcfg::callTimeout, {}, [this](std::string const& errStr){ doAbort(errStr); }}}
+    , tp{ipp::logger::DebugCtx{DEFAULT_CAT, "mcsess"}, {ipp2::cfg::callTimeout, [this](std::string const& errStr){ doAbort(errStr); }}}
     , srcMgr{sourcesMgr}
     , cache{mcastCache}
     , repairer{fileRepairer}
     , sourceMonitor{[this](int timeoutId){ executeTaskAsync("onSourceMonitorTimeout", [this, timeoutId](){ doOnSourceMonitorTimeout(timeoutId); });}}
-    , fallbackThreshold{config.get<unsigned int>(MabrProperty::fallback_threshold)}
-    , permanentFallbackThreshold{config.get<unsigned int>(MabrProperty::permanent_fallback_threshold)}
-    , permanentFallbackWindowSize{config.get<std::size_t>(MabrProperty::permanent_fallback_window_size)}
-    , packetLossMinFileSize{config.get<std::size_t>(MabrProperty::packet_loss_min_file_size)}
+    , fallbackThreshold{config.get<unsigned int>(ipp2::McastProperty::fallback_threshold)}
+    , permanentFallbackThreshold{config.get<unsigned int>(ipp2::McastProperty::permanent_fallback_threshold)}
+    , permanentFallbackWindowSize{config.get<std::size_t>(ipp2::McastProperty::permanent_fallback_window_size)}
+    , packetLossMinFileSize{config.get<std::size_t>(ipp2::McastProperty::packet_loss_min_file_size)}
     , packetLoss{permanentFallbackWindowSize}
 {
     log_debug("creating session " << ipp2::getSessionId(config));
@@ -150,6 +167,13 @@ void McastSession::onFileReceived(FileWrapperPtr file)
     };
 }
 
+void McastSession::onFileInvalid()
+{
+    executeTaskAsync("file invalid", [this]() {
+        doStop(true, "invalid file", McastLeaveReason::invalidMcastData);
+    }, ipp2::TaskPriority::high);
+}
+
 void McastSession::doStart(McastSessionInfo const& sessInfo)
 {
     log_debug("starting");
@@ -175,8 +199,7 @@ void McastSession::doStop(bool notify, std::string const& origin, McastLeaveReas
 
     leaveAllTracks(leaveReason);
 
-    auto const srcTargetState = (leaveReason == McastLeaveReason::mcastDisabled || leaveReason == McastLeaveReason::packetLoss || leaveReason == McastLeaveReason::flooding) ? McastState::disabled : McastState::pending;
-    changeSourceState(srcTargetState, "stop", leaveReason);
+    changeSourceState(stopReasonToMcastState(leaveReason), "stop", leaveReason);
     if (notify) {
         mcSessLstnr.onStateChange(McastSessionListener::StateChange::session_stopped);
     }
@@ -218,7 +241,7 @@ void McastSession::doSetTrack(Track const& track)
     auto& currTrack = selTracks.at(ipp2::enum_to_int(track.stream));
     auto const trackChanged = currTrack.track.id != track.id;
     if (trackChanged) {
-        log_debug("changing track from " << currTrack.track.id << " to " << track.id);
+        log_debug("changing track: " << currTrack.track.id << " => " << track.id);
 
         auto const wereAllTracksLeft = allTracksLeft();
 
@@ -241,66 +264,66 @@ void McastSession::doSetTrack(Track const& track)
         }
         if (!trackJoined) {
             // this is ucast-only track (most probable case) or joining track failed
-            notifyTrackMcState(currTrack, false);
+            notifyTrackMcState(currTrack, false, "track setting");
         }
     }
 }
 
-void McastSession::notifyTrackMcState(SelTrack& track, bool mcActive)
+void McastSession::notifyTrackMcState(SelTrack& track, bool mcActive, std::string const& origin)
 {
     if (track.notifyMcState) {
-        log_debug("mcast state for track " << track.track.id << ": " << mcActive);
+        log_debug("[" << track.mcGroupId << "][" << origin << "] mcast state for track " << track.track.id << ": " << mcActive);
         mcSessLstnr.onTrackMcastState(track.track, mcActive);
+
+        // mcast state for given track shall be notified just once (see McastEvent::track_mcast_state for reference)
         track.notifyMcState = false;
     }
 }
 
 void McastSession::doOnSourceMonitorTimeout(int timeoutId)
 {
-    std::string const timeoutStr = (timeoutId  == timeout_join ? "join timeout" : "source monitor timeout");
-    log_debug("[" << currSrc.source << "] " << timeoutStr << ", source state: " << currSrc.state);
     assert(currSrc.state != McastState::inactive);
 
     if (timeoutId == timeout_join) {
         // leave tracks with no mcast flowing
         for (auto& track : selTracks) {
-            if (track.mcState != McastState::active && track.mcReceiver) {
-                log_debug("[" << track.mcGroupId << "] group state: NO MULTICAST");
-                notifyTrackMcState(track, false);
+            if (track.mcReceiver && !track.mcReceiver->testAndClearMcastActive()) {
+                notifyTrackMcState(track, false, "join timeout");
                 leaveTrack(track, McastLeaveReason::joinTimeout);
             }
-            // reset mcast state for all groups, so that source monitor detects issues already on first timeout
-            track.mcState = McastState::pending;
         }
 
         if (currSrc.state == McastState::joining) {
             // no mcast data was received
-            changeSourceState(McastState::inactive, timeoutStr, McastLeaveReason::joinTimeout);
+            changeSourceState(McastState::inactive, "join timeout", McastLeaveReason::joinTimeout);
         } else if (currSrc.state == McastState::active) {
             log_debug("[" << currSrc.source << "] source monitor start");
-            sourceMonitor.setInterval(config.get<std::chrono::milliseconds>(MabrProperty::source_monitor_timeout), timeout_monitor);
+            sourceMonitor.setTimeout(config.get<std::chrono::milliseconds>(ipp2::McastProperty::packets_monitor_timeout), timeout_monitor);
         }
         // else this is pending/deactivated state - monitor will be restarted in join mode if any group is rejoined
-    } else if (timeoutId == timeout_monitor) {
-        if (currSrc.state == McastState::pending || currSrc.state == McastState::deactivated) {
-            // no mcast data is expected in this state, reset monitor; it shall be restarted on rejoining some mcast group
-            sourceMonitor.reset();
-        } else {
-            // check mcast state and leave inactive groups
-            auto mcActive = false;
-            for (auto& track : selTracks) {
-                mcActive = mcActive || track.mcState == McastState::active;
-                if (track.mcState != McastState::active) {
-                    leaveTrack(track, McastLeaveReason::dataStoppedFlowing);
-                }
-                // reset track mcast state, it will be updated when some mcast data is received
-                track.mcState = McastState::pending;
+    } else if (timeoutId == timeout_joined) {
+        if (currSrc.state == McastState::active) {
+            log_debug("[" << currSrc.source << "] all groups joined, source monitor start");
+            sourceMonitor.setTimeout(config.get<std::chrono::milliseconds>(ipp2::McastProperty::packets_monitor_timeout), timeout_monitor);
+        }
+    } else if (timeoutId == timeout_monitor && currSrc.state == McastState::active) {
+        // check mcast state and leave inactive groups
+        auto mcActive = false;
+        for (auto& track : selTracks) {
+            auto const trackMcastActive = track.mcReceiver && track.mcReceiver->testAndClearMcastActive();
+            mcActive = mcActive || trackMcastActive;
+            if (!trackMcastActive) {
+                leaveTrack(track, McastLeaveReason::dataStoppedFlowing);
             }
+        }
 
-            if (!mcActive) {
-                changeSourceState(McastState::inactive, timeoutStr, McastLeaveReason::dataStoppedFlowing);
-                sourceMonitor.reset();
-            }
+        if (!mcActive) {
+            changeSourceState(McastState::inactive, "source monitor timeout", McastLeaveReason::dataStoppedFlowing);
+        } else {
+            // one-off timer (not interval) is set to make sure, that timer callbacks don't accumulate in the tasks queue;
+            //  example issue: using interval could lead to situation that before timer callback is completed, another callback
+            //  is added to the queue, even though after executing the first callback session state is different than expected by the callback
+            sourceMonitor.setTimeout(config.get<std::chrono::milliseconds>(ipp2::McastProperty::packets_monitor_timeout), timeout_monitor);
         }
     }
 
@@ -315,18 +338,27 @@ void McastSession::doOnSourceMonitorTimeout(int timeoutId)
 
 void McastSession::doOnFileStarted(TrackId const& trackId)
 {
-    // check if received file is related to any selected tracks
-    //  (related track could have been already left)
-    auto trackIt = std::find_if(selTracks.begin(), selTracks.end(), [&trackId](auto const& selTrack){ return selTrack.track.id == trackId; });
-    if (trackIt != selTracks.end()) {
-        if (trackIt->mcState == McastState::joining) {
-            log_debug("[" << trackIt->mcGroupId << "] group state changed: " << trackIt->mcState << " => " << McastState::active);
-            notifyTrackMcState(*trackIt, true);
+    // check if the source is still active (packets might have been received during source deactivation)
+    if (currSrc.state != McastState::inactive) {
+        // check if received file is related to any selected tracks (related track could have been already left)
+        auto trackIt = std::find_if(selTracks.begin(), selTracks.end(), [&trackId](auto const& selTrack){ return selTrack.track.id == trackId; });
+        if (trackIt != selTracks.end()) {
+            notifyTrackMcState(*trackIt, true, "file started");
+            changeSourceState(McastState::active, "file started");
         }
-        trackIt->mcState = McastState::active;
 
-        assert(currSrc.state != McastState::inactive);
-        changeSourceState(McastState::active, "file started");
+        if (sourceMonitor.getUserParam() == timeout_join) {
+            // check if all requested groups have been joined successfully
+            auto allGroupsJoined = true;
+            for (std::size_t i = 0; i < selTracks.size() && allGroupsJoined; ++i) {
+                if (selTracks[i].mcReceiver) {
+                    allGroupsJoined = allGroupsJoined && selTracks[i].mcReceiver->testAndClearMcastActive();
+                }
+            }
+            if (allGroupsJoined) {
+                sourceMonitor.setTimeout(ipp2::noDelay, timeout_joined);
+            }
+        }
     }
 }
 
@@ -398,7 +430,7 @@ bool McastSession::joinNextSource(bool fromActiveSrc)
         }
     }
     if (nextSource.valid()) {
-        log_debug("switching to source: " << nextSource << " from " << currSrc.source);
+        log_debug("switching source: " << currSrc.source << " => " << nextSource);
         if (fromActiveSrc) {
             mcSessLstnr.onStateChange(McastSessionListener::StateChange::source_switching);
         }
@@ -434,12 +466,11 @@ bool McastSession::joinTrack(SelTrack& track)
         track.mcGroupId = ipp2::to_string(mcTrackIt->mcGroups.at(ipFamily));
         track.mcGroup = mcTrackIt->mcGroups.at(ipFamily);
         // even if creating receiver fails, continue with regular flow - join timer will detect missing mcast flow
-        track.mcReceiver = createFileReceiver(DEFAULT_CAT, *this, config.get<bool>(MabrProperty::ssm_enabled), ipp2::McastAddress{currSrc.source, track.mcGroup}, mcTrackIt->track.id, filesBaseUrl);
-        track.mcState = McastState::joining;
+        track.mcReceiver = createFileReceiver(ipp::logger::DebugCtx{DEFAULT_CAT, "mcsess"}, *this, config.get<bool>(ipp2::McastProperty::ssm_enabled), ipp2::McastAddress{currSrc.source, track.mcGroup}, mcTrackIt->track.id, filesBaseUrl);
         joined = true;
     }
     if (joined) {
-        sourceMonitor.setTimeout(config.get<std::chrono::milliseconds>(MabrProperty::join_timeout), timeout_join);
+        sourceMonitor.setTimeout(config.get<std::chrono::milliseconds>(ipp2::McastProperty::join_timeout), timeout_join);
         reporter.onGroupJoin(ipp2::getSessionId(config), track.track, ipp2::McastAddress{currSrc.source, track.mcGroup});
     };
     return joined;
@@ -460,7 +491,8 @@ void McastSession::leaveTrack(SelTrack& track, McastLeaveReason reason)
     track.mcGroupId.clear();
     track.mcGroup = ipp2::IpAddress{};
     track.mcReceiver.reset();
-    track.mcState = McastState::pending;
+
+    cache.clear(track.track.id);
 }
 
 bool McastSession::allTracksLeft() const
